@@ -27,3 +27,6 @@ logs/
 .DS_Store
 .idea/
 .vscode/
+
+# 실행 중 PID 파일
+*.pid

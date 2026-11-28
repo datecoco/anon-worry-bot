@@ -160,3 +160,24 @@ def test_run_sh_without_token_exits_without_looping():
     assert r.returncode != 0
     assert "토큰" in r.stdout
     assert "다시 시작" not in r.stdout  # 재시작 루프에 들어가지 않음
+
+
+def test_ensure_running_without_token(tmp_path):
+    """토큰이 없으면 한국어 안내 + 비정상 종료, 남는 프로세스 없음 (반복 실행도 OK)."""
+    import shutil
+
+    work = tmp_path / "proj"
+    work.mkdir()
+    for name in ["bot.py", "config.py", "cooldown.py", "storage.py", "views.py",
+                 "run.sh", "ensure_running.sh", "requirements.txt"]:
+        shutil.copy(ROOT / name, work / name)
+    (work / ".venv").symlink_to(ROOT / ".venv")  # .env 는 복사하지 않아요
+    env = {**os.environ, "DISCORD_ANON_BOT_TOKEN": ""}
+    for _ in range(2):
+        r = subprocess.run(["bash", str(work / "ensure_running.sh")], cwd=work, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0
+        assert "토큰" in r.stdout
+        assert not (work / "logs" / "bot.pid").exists()
+    ps = subprocess.run(["pgrep", "-f", str(work)], capture_output=True, text=True)
+    assert ps.stdout.strip() == ""
