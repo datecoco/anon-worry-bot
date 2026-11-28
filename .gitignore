@@ -1,0 +1,29 @@
+# 비밀 정보
+.env
+.env.*
+!.env.example
+
+# 가상환경 / 파이썬 찌꺼기
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 봇이 만드는 데이터 (고민 번호, 채널 설정 등)
+data/
+state.json
+*.db
+*.sqlite
+*.sqlite3
+
+# 로그
+*.log
+logs/
+
+# 기타
+.DS_Store
+.idea/
+.vscode/
