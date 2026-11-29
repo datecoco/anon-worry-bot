@@ -40,6 +40,9 @@ class AnonWorryBot(discord.Client):
     async def on_ready(self):
         log.info("봇이 준비됐어요! (서버 %d개)", len(self.guilds))
         try:
+            dave_problem = music.davey_warning()
+            if dave_problem:
+                log.warning(dave_problem)  # 경고만 하고 음악은 그대로 시도해요
             problem = music.missing_environment()
             if problem:
                 log.warning(problem)  # 고민/환영 기능은 그대로 동작해요

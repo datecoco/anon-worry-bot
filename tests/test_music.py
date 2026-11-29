@@ -105,3 +105,28 @@ def test_missing_environment_reports_korean_for_empty_folder(tmp_path):
     assert msg is None or "쉬" in msg
     if music.shutil.which("ffmpeg"):
         assert "music 폴더" in msg
+
+
+def _ver(v):
+    return lambda name: v
+
+
+def test_requirements_pin_davey_below_0_2():
+    lines = (ROOT / "requirements.txt").read_text().splitlines()
+    assert "davey>=0.1.7,<0.2" in [l.strip() for l in lines]
+
+
+def test_davey_warning_passes_0_1_7():
+    assert music.davey_warning(_ver("0.1.7")) is None
+
+
+def test_davey_warning_flags_0_2_0():
+    msg = music.davey_warning(_ver("0.2.0"))
+    assert msg and "davey" in msg
+
+
+def test_davey_warning_when_missing():
+    def raise_missing(name):
+        raise music.importlib.metadata.PackageNotFoundError(name)
+
+    assert "davey" in music.davey_warning(raise_missing)

@@ -8,6 +8,7 @@
 로그에는 에러 종류, 서버/채널 ID, 곡 파일명만 남겨요. 사람의 ID/이름/닉네임/멘션은 남기지 않아요.
 """
 import asyncio
+import importlib.metadata
 import importlib.util
 import logging
 import random
@@ -137,6 +138,24 @@ def missing_environment(music_dir=MUSIC_DIR) -> Optional[str]:
         return "PyNaCl 이 없어서 쉬는방 음악은 쉬고 있어요. (.venv/bin/pip install -r requirements.txt)"
     if not load_playlist(music_dir):
         return "music 폴더에 곡이 없어서 쉬는방 음악은 쉬고 있어요."
+    return None
+
+
+def davey_warning(version_lookup=importlib.metadata.version) -> Optional[str]:
+    """davey 가 없거나 0.2 이상이면 한국어 경고문(음악은 멈추지 않음), 괜찮으면 None."""
+    try:
+        version = version_lookup("davey")
+    except importlib.metadata.PackageNotFoundError:
+        return "davey 가 없어서 음성 암호화(DAVE)가 안 될 수 있어요. (.venv/bin/pip install -r requirements.txt)"
+    try:
+        major_minor = tuple(int(x) for x in version.split(".")[:2])
+    except ValueError:
+        return None  # 알 수 없는 버전 표기는 경고하지 않아요
+    if major_minor >= (0, 2):
+        return (
+            f"davey {version} 은 discord.py 2.7.1 과 같이 쓰면 소리가 안 날 수 있어요. "
+            "(.venv/bin/pip install -r requirements.txt 로 davey 0.1.x 로 맞춰 주세요)"
+        )
     return None
 
 

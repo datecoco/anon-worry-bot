@@ -154,6 +154,8 @@ venv 파이썬으로 직접 실행하려면 (재시작 없이):
 ### 설치 참고
 
 `.venv/bin/pip install -r requirements.txt` 로 PyNaCl 이 같이 깔려요. ffmpeg 는 `sudo apt install ffmpeg` 로 설치해요.
+봇이 말하는 표시(초록 테두리)는 뜨는데 소리가 안 나면 davey 버전을 확인해 주세요. (0.2 이상이면 무음이 돼요)
+`.venv/bin/pip install -r requirements.txt` 로 davey 를 0.1.x 로 맞춰요.
 계속 켜 두는 방법은 지금과 같아요. 같은 박스에서 `run.sh` / `ensure_running.sh` 로 돌려요. (아래 "봇이 꺼졌을 때 다시 켜는 법")
 
 ## 8. 테스트 (선택)
