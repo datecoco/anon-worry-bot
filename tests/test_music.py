@@ -281,3 +281,189 @@ def test_join_loop_cleans_up_on_client_exception(monkeypatch):
         assert stale.disconnects == [True]
 
     asyncio.run(run())
+
+
+# ---- 동결 감지 / 워치독 견고성 / 곡 넘김 ----
+def test_detect_freeze_pure():
+    f = music.detect_freeze
+    assert f(30, 30) is None                    # 정상
+    assert f(31, 29) is None
+    assert f(60, 60) is None                    # 기대의 2배는 아직 정상
+    assert f(30, 90) == 90                      # 3배 이상: 실제(벽시계) 경과가 길면 동결
+    assert f(361, 1270) == 1270                 # 실제 사례: monotonic 361초 vs 실제 1270초
+    assert f(100, 30) == 100                    # 루프가 오래 막힌 경우도 이상으로 봐요
+    assert f(30, -500) is None                  # 시계가 뒤로 가도 무시
+    assert f(10, 25, expected=10, factor=2) == 25
+
+
+def test_watchdog_loop_survives_exceptions(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(music, "WATCHDOG_INTERVAL_SECONDS", 0.01)
+
+    async def run():
+        ctl, _, _ = _guild_with(None)
+        calls = []
+
+        async def round_(suspect=False):
+            calls.append(suspect)
+            if len(calls) <= 2:
+                raise RuntimeError("boom")
+
+        ctl.watchdog_round = round_
+        ctl.start_watchdog()
+        for _ in range(200):
+            if len(calls) >= 4:
+                break
+            await asyncio.sleep(0.01)
+        assert len(calls) >= 4  # 예외가 두 번 나도 계속 돌아요
+        assert not ctl._watchdog_task.done()
+        ctl.stop_watchdog()
+
+    asyncio.run(run())
+
+
+def test_watchdog_round_isolates_guild_errors(monkeypatch):
+    import asyncio
+
+    async def run():
+        ctl, guild, _ = _guild_with(None)
+        other = SimpleNamespace(id=2)
+        ctl.bot.guilds = [guild, other]
+        seen = []
+
+        async def check(g, suspect=False):
+            seen.append(g.id)
+            if g.id == 1:
+                raise ValueError("x")
+
+        ctl.watchdog_check = check
+        await ctl.watchdog_round()
+        assert seen == [1, 2]
+
+    asyncio.run(run())
+
+
+def test_start_watchdog_restarts_dead_task():
+    import asyncio
+
+    async def run():
+        ctl, _, _ = _guild_with(None)
+
+        async def dead():
+            raise RuntimeError("x")
+
+        ctl._watchdog_task = asyncio.ensure_future(dead())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert ctl._watchdog_task.done()
+        ctl.start_watchdog()
+        new = ctl._watchdog_task
+        assert not new.done()
+        ctl.start_watchdog()  # 살아 있으면 그대로
+        assert ctl._watchdog_task is new
+        ctl.stop_watchdog()
+
+    asyncio.run(run())
+
+
+def test_spawn_logs_exception_kind_only(caplog):
+    import asyncio
+
+    async def run():
+        async def bad():
+            raise KeyError("secret-user-name")
+
+        t = music.spawn(bad(), "시험")
+        await asyncio.sleep(0.01)
+        assert t.done()
+
+    with caplog.at_level("ERROR", logger="anonworry.music"):
+        asyncio.run(run())
+    text = caplog.text
+    assert "KeyError" in text and "시험" in text and "secret-user-name" not in text
+
+
+def test_suspect_resumes_immediately_and_status_logged(monkeypatch, caplog):
+    import asyncio
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+
+    async def run():
+        vc = _DeadVC()
+        vc.is_connected = lambda: True
+        vc.channel = SimpleNamespace(id=7)
+        ctl, guild, _ = _guild_with(vc)
+        played = []
+        ctl._play_next = lambda g, v: played.append(v)
+        assert await ctl.watchdog_check(guild, suspect=True) == "resume"
+        assert played == [vc]
+
+    with caplog.at_level("INFO", logger="anonworry.music"):
+        asyncio.run(run())
+    assert "워치독 상태: resume" in caplog.text
+
+
+@pytest.mark.skipif(music.shutil.which("ffmpeg") is None, reason="ffmpeg 없음")
+def test_next_track_starts_after_track_ends(tmp_path, monkeypatch):
+    import asyncio
+    import subprocess
+    import threading
+
+    names = []
+    for ext, codec in (("wav", "pcm_s16le"), ("ogg", "libvorbis")):
+        f = tmp_path / f"s.{ext}"
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                            "-t", "1", "-c:a", codec, str(f)], capture_output=True)
+        if r.returncode != 0:
+            pytest.skip("ffmpeg 가 해당 코덱을 지원하지 않아요")
+        names.append(f.name)
+    tracks = [music.Track(n, n, "c", "p") for n in names]
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+    monkeypatch.setattr(music, "load_playlist", lambda d=None: tracks)
+
+    class FakeVC:
+        channel = SimpleNamespace(id=7)
+
+        def __init__(self):
+            self.played = []
+            self._playing = False
+
+        def is_connected(self):
+            return True
+
+        def is_playing(self):
+            return self._playing
+
+        def is_paused(self):
+            return False
+
+        def play(self, source, after=None):
+            self._playing = True
+            self.played.append(source)
+
+            def run():
+                while source.read():  # 실제 ffmpeg 로 끝까지 읽어요
+                    pass
+                self._playing = False
+                source.cleanup()
+                after(None)
+
+            threading.Thread(target=run, daemon=True).start()
+
+    async def run():
+        vc = FakeVC()
+        ctl, guild, ch = _guild_with(vc)
+        ctl.music_dir = tmp_path
+        ctl.bot.loop = asyncio.get_running_loop()
+        ctl.bot.user = SimpleNamespace(id=5)
+        guild.voice_client = vc
+        ch.members = []
+        await ctl.evaluate(guild)
+        for _ in range(300):
+            if len(vc.played) >= 3:
+                break
+            await asyncio.sleep(0.05)
+        assert len(vc.played) >= 3  # 곡이 끝날 때마다 다음 곡 재생이 시작돼요
+        ctl.storage.get_music = lambda gid: {"enabled": False}
+        await asyncio.sleep(1.5)
+
+    asyncio.run(run())

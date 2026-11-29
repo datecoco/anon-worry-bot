@@ -13,6 +13,7 @@ import importlib.util
 import logging
 import random
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -29,6 +30,8 @@ BACKOFF_START_SECONDS = 5
 BACKOFF_MAX_SECONDS = 300  # 재접속 간격 최대 5분
 WATCHDOG_INTERVAL_SECONDS = 30  # 워치독 점검 간격
 WATCHDOG_IDLE_LIMIT = 2  # 연결돼 있는데 소리가 없는 상태가 연속 이만큼이면(약 1분) 재생 재개
+FREEZE_FACTOR = 3  # 점검 간격이 기대의 이만큼 이상이면 박스가 멈췄다 깨어난 것으로 봐요
+STATUS_LOG_INTERVAL_SECONDS = 300  # 워치독이 살아 있다는 상태 로그 간격 (5분)
 CLEANUP_PAUSE_SECONDS = 1.5  # 죽은 연결을 정리한 뒤 다시 접속하기 전 잠깐 쉬는 시간
 
 MUSIC_DIR = config.BASE_DIR / "music"
@@ -130,6 +133,34 @@ def decide_watchdog(other_bots: int, has_vc: bool, connected: bool, busy: bool, 
     return "resume" if idle_ticks + 1 >= WATCHDOG_IDLE_LIMIT else "wait"
 
 
+def detect_freeze(mono_elapsed: float, wall_elapsed: float,
+                  expected: float = WATCHDOG_INTERVAL_SECONDS, factor: float = FREEZE_FACTOR) -> Optional[float]:
+    """점검 간격이 비정상적으로 길었으면 실제 경과 초, 정상이면 None.
+
+    monotonic 시계는 VM 이 멈춰 있던 동안 가지 않지만 time.time 은 계속 가요.
+    둘 중 큰 쪽이 expected * factor 이상이면 "멈췄다 깨어났다(또는 루프가 오래 막혔다)"고 봐요.
+    시계가 뒤로 가는 경우(음수)는 무시해요.
+    """
+    elapsed = max(mono_elapsed, wall_elapsed)
+    return elapsed if elapsed >= expected * factor else None
+
+
+def _log_task_result(task, what: str):
+    """백그라운드 태스크가 예외로 끝나면 에러 종류만 로그로 남겨요 (사람 정보 없음)."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.error("백그라운드 작업 오류: %s (작업 %s)", type(exc).__name__, what)
+
+
+def spawn(coro, what: str):
+    """asyncio.ensure_future + 예외 로깅 콜백."""
+    task = asyncio.ensure_future(coro)
+    task.add_done_callback(lambda t, w=what: _log_task_result(t, w))
+    return task
+
+
 def count_members(members, self_id) -> tuple:
     """(사람 수, 나 말고 다른 봇 수)"""
     humans = others = 0
@@ -203,6 +234,8 @@ class MusicController:
         self._join_tasks = {}  # guild_id -> Task
         self._idle_ticks = {}  # guild_id -> 워치독이 연속으로 본 "연결됐지만 재생 안 함" 횟수
         self._watchdog_task = None
+        self._last_check = {}   # guild_id -> 마지막 워치독 점검 시각(monotonic)
+        self._last_status_log = {}  # guild_id -> 마지막 상태 로그 시각(monotonic)
 
     # ---- 조회 ----
     def target_channel(self, guild):
@@ -281,10 +314,12 @@ class MusicController:
 
     # ---- 워치독 ----
     def start_watchdog(self):
-        """워치독 시작 (on_ready 가 여러 번 불려도 한 개만 돌아요)."""
+        """워치독 시작. on_ready 가 여러 번 불려도 살아 있으면 그대로 두고, 죽었으면 다시 시작해요."""
         if self._watchdog_task and not self._watchdog_task.done():
             return
-        self._watchdog_task = asyncio.ensure_future(self._watchdog_loop())
+        if self._watchdog_task is not None:
+            log.warning("워치독이 멈춰 있어서 다시 시작해요")
+        self._watchdog_task = spawn(self._watchdog_loop(), "워치독")
 
     def stop_watchdog(self):
         task, self._watchdog_task = self._watchdog_task, None
@@ -292,18 +327,53 @@ class MusicController:
             task.cancel()
 
     async def _watchdog_loop(self):
+        last_mono, last_wall = time.monotonic(), time.time()
         while True:
-            await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
-            for guild in list(self.bot.guilds):
-                try:
-                    await self.watchdog_check(guild)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    log.error("쉬는방 음악 워치독 오류: %s (서버 %s)", type(e).__name__, guild.id)
+            try:
+                await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
+                now_mono, now_wall = time.monotonic(), time.time()
+                frozen = detect_freeze(now_mono - last_mono, now_wall - last_wall)
+                last_mono, last_wall = now_mono, now_wall
+                if frozen is not None:
+                    log.warning("박스가 멈췄다 깨어난 것 같아요 %d초 (기대 %d초)",
+                                int(frozen), WATCHDOG_INTERVAL_SECONDS)
+                await self.watchdog_round(suspect=frozen is not None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # 어떤 오류로도 워치독 루프는 죽지 않아요
+                log.error("쉬는방 음악 워치독 루프 오류(계속 돌아요): %s", type(e).__name__)
 
-    async def watchdog_check(self, guild) -> Optional[str]:
-        """서버 하나를 점검해요. 설정이 꺼져 있거나 할 일이 없으면 None, 아니면 판단 결과."""
+    async def watchdog_round(self, suspect: bool = False):
+        """모든 서버를 한 번씩 점검해요. suspect 면 음성 연결을 의심하고 바로 확인해요."""
+        for guild in list(self.bot.guilds):
+            try:
+                await self.watchdog_check(guild, suspect=suspect)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.error("쉬는방 음악 워치독 오류: %s (서버 %s)", type(e).__name__, guild.id)
+
+    def _log_status(self, guild, action, connected, playing, elapsed):
+        now = time.monotonic()
+        last = self._last_status_log.get(guild.id)
+        if last is not None and now - last < STATUS_LOG_INTERVAL_SECONDS:
+            return
+        self._last_status_log[guild.id] = now
+        track = self._current.get(guild.id)
+        log.info("워치독 상태: %s (서버 %s, 곡 %s, 연결 %s, 재생 %s, 마지막 점검 후 %s)",
+                 action, guild.id, track.filename if track else "-",
+                 "예" if connected else "아니오", "예" if playing else "아니오",
+                 f"{int(elapsed)}초" if elapsed is not None else "처음")
+
+    async def watchdog_check(self, guild, suspect: bool = False) -> Optional[str]:
+        """서버 하나를 점검해요. 설정이 꺼져 있거나 할 일이 없으면 None, 아니면 판단 결과.
+
+        suspect: 박스가 멈췄다 깨어난 직후예요. 재생이 멈춰 있으면 기다리지 않고 바로 재개해요.
+        """
+        now = time.monotonic()
+        prev = self._last_check.get(guild.id)
+        self._last_check[guild.id] = now
+        elapsed = None if prev is None else now - prev
         cfg = self.storage.get_music(guild.id)
         if not cfg or not cfg.get("enabled") or missing_environment(self.music_dir):
             self._idle_ticks.pop(guild.id, None)
@@ -316,6 +386,8 @@ class MusicController:
         connected = bool(vc is not None and vc.is_connected())
         busy = connected and bool(vc.is_playing() or vc.is_paused())
         idle = self._idle_ticks.get(guild.id, 0)
+        if suspect:
+            idle = max(idle, WATCHDOG_IDLE_LIMIT - 1)
         action = decide_watchdog(others, vc is not None, connected, busy, idle)
         self._idle_ticks[guild.id] = idle + 1 if action in ("wait", "resume") else 0
         if action == "resume":
@@ -325,11 +397,13 @@ class MusicController:
         elif action == "reconnect":
             task = self._join_tasks.get(guild.id)
             if task and not task.done():
+                self._log_status(guild, "wait", connected, busy, elapsed)
                 return "wait"  # 이미 접속을 시도하는 중이에요 (백오프 유지, 중복 태스크 없음)
             log.warning("음성 연결이 끊긴 상태예요 — 재접속해요 (서버 %s, 채널 %s)", guild.id, ch.id)
             if vc is not None:
                 await self._force_cleanup(guild, "연결 끊김")
             self._schedule_join(guild, REJOIN_DELAY_SECONDS)
+        self._log_status(guild, action, connected, busy, elapsed)
         return action
 
     async def _disconnect(self, guild):
@@ -345,7 +419,7 @@ class MusicController:
         task = self._join_tasks.get(guild.id)
         if task and not task.done():
             return
-        self._join_tasks[guild.id] = asyncio.ensure_future(self._join_loop(guild, delay))
+        self._join_tasks[guild.id] = spawn(self._join_loop(guild, delay), "접속")
 
     async def _join_loop(self, guild, delay):
         backoff = BACKOFF_START_SECONDS
@@ -400,12 +474,18 @@ class MusicController:
         track = playlist.next()
         if track is None:
             return
+        source = None
         try:
             source = discord.FFmpegPCMAudio(str(self.music_dir / track.filename), options="-vn -af loudnorm=I=-16:TP=-1.5:LRA=11")
             vc.play(source, after=lambda err, g=guild, v=vc: self._after(g, v, err))
         except Exception as e:
             log.error("재생 실패: %s (파일 %s)", type(e).__name__, track.filename)
-            self.bot.loop.call_later(10, lambda: asyncio.ensure_future(self.evaluate(guild)))
+            if source is not None:
+                try:
+                    source.cleanup()
+                except Exception:
+                    pass
+            self.bot.loop.call_later(10, lambda: spawn(self.evaluate(guild), "재생 재시도"))
             return
         self._current[guild.id] = track
         log.info("재생 시작: %s (서버 %s)", track.filename, guild.id)
@@ -417,11 +497,21 @@ class MusicController:
         delay = 5 if err is not None else 0  # 오류 반복 시 바쁘게 돌지 않게
 
         def go():
-            cfg = self.storage.get_music(guild.id)
-            if cfg and cfg.get("enabled") and vc.is_connected() and guild.voice_client is vc:
-                asyncio.ensure_future(self.evaluate(guild))
+            try:
+                cfg = self.storage.get_music(guild.id)
+                if not (cfg and cfg.get("enabled")):
+                    return
+                if not vc.is_connected() or guild.voice_client is not vc:
+                    log.info("곡이 끝났지만 연결이 바뀌어 워치독에 맡겨요 (서버 %s)", guild.id)
+                    return
+                spawn(self.evaluate(guild), "다음 곡")
+            except Exception as e:
+                log.error("다음 곡 넘김 오류: %s (서버 %s)", type(e).__name__, guild.id)
 
-        self.bot.loop.call_soon_threadsafe(lambda: self.bot.loop.call_later(delay, go))
+        try:
+            self.bot.loop.call_soon_threadsafe(lambda: self.bot.loop.call_later(delay, go))
+        except Exception as e:  # 루프가 이미 닫힌 경우 등
+            log.error("다음 곡 예약 실패: %s (서버 %s)", type(e).__name__, guild.id)
 
     # ---- 이벤트 ----
     async def on_voice_state_update(self, member, before, after):
