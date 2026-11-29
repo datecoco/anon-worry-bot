@@ -31,15 +31,20 @@ def test_count_members_ignores_self():
     assert music.count_members(ms[:1], self_id=1) == (0, 0)
 
 
-def test_playlist_loads_eight_files_with_titles():
+def test_playlist_loads_nine_files_with_titles():
     tracks = music.load_playlist(ROOT / "music")
-    assert len(tracks) == 8
+    assert len(tracks) == 9
     for t in tracks:
         assert t.title and t.composer and t.performer
         assert (ROOT / "music" / t.filename).stat().st_size > 0
         assert t.filename in (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
-    assert not any("debussy" in t.filename.lower() or "드뷔시" in t.composer for t in tracks)
-    assert not list((ROOT / "music").glob("*ebussy*"))
+    # 크레딧이 필요한(CC BY) 곡은 표시에 연주자와 라이선스가 함께 나와야 해요
+    cc = [t for t in tracks if t.credit]
+    assert [t.filename for t in cc] == ["debussy-clair-de-lune-goedhart.ogg"]
+    assert "Laurens Goedhart" in cc[0].display and "CC BY 3.0" in cc[0].display
+    assert "CC BY" not in "".join(t.display for t in tracks if not t.credit)
+    lic = (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
+    assert "Laurens Goedhart" in lic and "creativecommons.org/licenses/by/3.0" in lic
 
 
 def test_playlist_missing_folder_is_empty(tmp_path):
@@ -49,7 +54,7 @@ def test_playlist_missing_folder_is_empty(tmp_path):
 def test_shuffle_covers_all_and_no_immediate_repeat():
     tracks = music.load_playlist(ROOT / "music")
     pl = music.ShufflePlaylist(tracks)
-    first = [pl.next() for _ in range(8)]
+    first = [pl.next() for _ in range(9)]
     assert set(first) == set(tracks)
     seq = first + [pl.next() for _ in range(200)]
     assert all(a != b for a, b in zip(seq, seq[1:]))

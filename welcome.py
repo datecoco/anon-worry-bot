@@ -9,18 +9,20 @@ WELCOME_TITLE = "🛏️ 새 손님이 쉬러 왔어요"
 REST_ROOM_KEYWORD = "쉬는방"
 REST_ROOM_FALLBACK = "🛏️쉬는방"
 
-# (버튼 라벨, 채널 이름에 들어 있어야 하는 말)
+# (버튼 라벨, 채널 이름에 들어 있어야 하는 말, 텍스트 채널만 찾을지)
 LINK_BUTTONS = (
-    ("📜 한문장", "한문장"),
-    ("🎶 노래신청방", "노래신청방"),
-    ("🤫 비밀고민방", "비밀고민방"),
+    ("😊 채팅방", "채팅방", True),
+    ("🎶 노래신청방", "노래신청방", False),
+    ("🤫 비밀고민방", "비밀고민방", False),
 )
 
 
-def find_channel(guild, keyword: str):
+def find_channel(guild, keyword: str, text_only: bool = False):
     """이름에 keyword 가 들어 있는 채널을 찾아요 (이모지/장식은 무시). 없으면 None."""
     for ch in getattr(guild, "channels", []):
         if isinstance(ch, discord.CategoryChannel):
+            continue
+        if text_only and not isinstance(ch, discord.TextChannel):
             continue
         if keyword in ch.name:
             return ch
@@ -46,8 +48,8 @@ def build_embed(member, guild) -> discord.Embed:
 def build_view(guild):
     """찾은 채널만 링크 버튼으로 만들어요. 하나도 없으면 None."""
     view = discord.ui.View(timeout=None)
-    for label, keyword in LINK_BUTTONS:
-        ch = find_channel(guild, keyword)
+    for label, keyword, text_only in LINK_BUTTONS:
+        ch = find_channel(guild, keyword, text_only)
         if ch is not None:
             view.add_item(
                 discord.ui.Button(style=discord.ButtonStyle.link, label=label, url=ch.jump_url)

@@ -36,10 +36,14 @@ class Track:
     title: str
     composer: str
     performer: str
+    credit: str = ""  # CC BY 처럼 표시 의무가 있는 녹음의 라이선스 표기 (없으면 빈 문자열)
 
     @property
     def display(self) -> str:
-        return f"{self.composer} - {self.title} ({self.performer})"
+        text = f"{self.composer} - {self.title} ({self.performer})"
+        if self.credit:
+            text += f" · {self.credit}"
+        return text
 
 
 PLAYLIST = (
@@ -57,6 +61,9 @@ PLAYLIST = (
           "죽은 왕녀를 위한 파반", "라벨", "Pracchia-78"),
     Track("vivaldi-winter-largo-modena.ogg",
           "사계 '겨울' 2악장 Largo RV 297", "비발디", "The Modena Chamber Orchestra"),
+    Track("debussy-clair-de-lune-goedhart.ogg",
+          "달빛 (Clair de lune)", "드뷔시", "Laurens Goedhart",
+          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
 )
 
 

@@ -62,13 +62,16 @@ def test_embed_rest_room_fallback():
 
 
 def test_buttons_omit_only_missing():
-    v = welcome.build_view(guild(ch("📜한문장", 1), ch("🤫｜비밀고민방", 3)))
+    v = welcome.build_view(guild(ch("😊채팅방", 1), ch("🤫｜비밀고민방", 3), ch("📜한문장", 4)))
     assert [(b.label, b.url, b.style) for b in v.children] == [
-        ("📜 한문장", "https://discord.com/channels/1/1", discord.ButtonStyle.link),
+        ("😊 채팅방", "https://discord.com/channels/1/1", discord.ButtonStyle.link),
         ("🤫 비밀고민방", "https://discord.com/channels/1/3", discord.ButtonStyle.link),
     ]
     assert welcome.build_view(guild(ch("잡담", 1))) is None
-    assert len(welcome.build_view(guild(ch("한문장", 1), ch("노래신청방", 2), ch("비밀고민방", 3))).children) == 3
+    assert [b.label for b in welcome.build_view(guild(ch("비밀고민방", 3), ch("노래신청방", 2), ch("채팅방", 1))).children] == [
+        "😊 채팅방", "🎶 노래신청방", "🤫 비밀고민방"]
+    # 텍스트 채널만: 이름에 채팅방이 든 음성 채널은 링크하지 않아요
+    assert welcome.build_view(guild(ch("채팅방", 1, discord.VoiceChannel))) is None
 
 
 def test_welcome_storage_roundtrip_keeps_worry_data(tmp_path):
