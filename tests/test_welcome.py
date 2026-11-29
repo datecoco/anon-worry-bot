@@ -85,7 +85,7 @@ def test_welcome_storage_roundtrip_keeps_worry_data(tmp_path):
     assert s2.get_channel(1) == 10 and s2.get_post(5)["number"] == n
     assert s2.next_worry_number() == 2
     raw = json.loads(f.read_text(encoding="utf-8"))
-    assert set(raw) == {"worry_counter", "channels", "posts", "welcome_channels"}
+    assert set(raw) == {"worry_counter", "channels", "posts", "welcome_channels", "idle_music"}
     for bad in ("author", "user", "member", "name", "nick"):
         assert bad not in f.read_text(encoding="utf-8").lower()
 

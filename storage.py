@@ -1,6 +1,6 @@
 """JSON 파일 저장소.
 
-저장하는 것: 고민 번호(N), 서버별 고민방/입장방 채널, 글별 공감 번호(k)와 스레드.
+저장하는 것: 고민 번호(N), 서버별 고민방/입장방/쉬는방음악 채널, 글별 공감 번호(k)와 스레드.
 저장하지 않는 것: 글쓴이의 ID / 이름 / 닉네임 등 사람을 알 수 있는 모든 정보.
 """
 import json
@@ -12,7 +12,8 @@ from pathlib import Path
 class Storage:
     def __init__(self, path):
         self.path = Path(path)
-        self._data = {"worry_counter": 0, "channels": {}, "posts": {}, "welcome_channels": {}}
+        self._data = {"worry_counter": 0, "channels": {}, "posts": {}, "welcome_channels": {},
+                      "idle_music": {}}
         self._load()
 
     def _load(self):
@@ -64,6 +65,24 @@ class Storage:
 
     def get_welcome_channel(self, guild_id: int):
         return self._data["welcome_channels"].get(str(guild_id))
+
+    # --- 쉬는방 음악 (서버 ID -> {voice_channel_id, enabled}) ---
+    def set_music(self, guild_id: int, voice_channel_id: int, enabled: bool = True):
+        self._data["idle_music"][str(guild_id)] = {
+            "voice_channel_id": voice_channel_id,
+            "enabled": bool(enabled),
+        }
+        self._save()
+
+    def get_music(self, guild_id: int):
+        cfg = self._data["idle_music"].get(str(guild_id))
+        return dict(cfg) if cfg else None
+
+    def disable_music(self, guild_id: int):
+        cfg = self._data["idle_music"].get(str(guild_id))
+        if cfg:
+            cfg["enabled"] = False
+            self._save()
 
     # --- 글별 정보 (메시지 ID -> 번호 / 공감 수 / 스레드) ---
     def register_post(self, message_id: int, number: int):

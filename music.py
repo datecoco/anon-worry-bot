@@ -1,0 +1,318 @@
+"""쉬는방 잔잔한 고전음악.
+
+로컬 music/ 폴더의 곡만 섞어서 재생해요. (라디오/스트림은 쓰지 않아요)
+- 사람만 있거나 방이 비어 있어도 계속 재생해요.
+- 다른 봇(치히로, 오리뮤직 등)이 들어오면 바로 나가서 양보하고,
+  그 봇이 나가면 잠깐 기다렸다가 다시 들어와요.
+
+로그에는 에러 종류, 서버/채널 ID, 곡 파일명만 남겨요. 사람의 ID/이름/닉네임/멘션은 남기지 않아요.
+"""
+import asyncio
+import importlib.util
+import logging
+import random
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import discord
+
+import config
+
+log = logging.getLogger("anonworry.music")
+
+REST_ROOM_KEYWORD = "쉬는방"
+REJOIN_DELAY_SECONDS = 12  # 다른 봇이 나간 뒤 다시 들어오기 전 대기 (들락날락 방지)
+BACKOFF_START_SECONDS = 5
+BACKOFF_MAX_SECONDS = 300  # 재접속 간격 최대 5분
+
+MUSIC_DIR = config.BASE_DIR / "music"
+
+
+@dataclass(frozen=True)
+class Track:
+    filename: str
+    title: str
+    composer: str
+    performer: str
+
+    @property
+    def display(self) -> str:
+        return f"{self.composer} - {self.title} ({self.performer})"
+
+
+PLAYLIST = (
+    Track("bach-wtc1-prelude-c-major-bwv846-ishizaka.ogg",
+          "평균율 1권 전주곡 1번 다장조 BWV 846", "바흐", "Kimiko Ishizaka"),
+    Track("satie-gymnopedie-1-teknopazzo.ogg", "짐노페디 1번", "에릭 사티", "Teknopazzo"),
+    Track("satie-gymnopedie-3-teknopazzo.ogg", "짐노페디 3번", "에릭 사티", "Teknopazzo"),
+    Track("chopin-nocturne-op9-no2-johnston.ogg",
+          "녹턴 작품 9-2 내림마장조", "쇼팽", "Peter Johnston"),
+    Track("chopin-nocturne-op9-no1-chaimovich.ogg",
+          "녹턴 작품 9-1 내림나단조", "쇼팽", "Vadim Chaimovich"),
+    Track("chopin-nocturne-op15-no1-faulkner.ogg",
+          "녹턴 작품 15-1 바장조", "쇼팽", "Luke Faulkner"),
+    Track("ravel-pavane-pracchia78.ogg",
+          "죽은 왕녀를 위한 파반", "라벨", "Pracchia-78"),
+    Track("vivaldi-winter-largo-modena.ogg",
+          "사계 '겨울' 2악장 Largo RV 297", "비발디", "The Modena Chamber Orchestra"),
+)
+
+
+def load_playlist(music_dir=MUSIC_DIR) -> list:
+    """폴더에 실제로 있는 곡만 돌려줘요. 폴더가 없으면 빈 목록."""
+    d = Path(music_dir)
+    if not d.is_dir():
+        return []
+    return [t for t in PLAYLIST if (d / t.filename).is_file()]
+
+
+class ShufflePlaylist:
+    """다 들으면 다시 섞어요. 곡이 2개 이상이면 직전 곡이 바로 또 나오지 않아요."""
+
+    def __init__(self, tracks, rng=None):
+        self.tracks = list(tracks)
+        self._rng = rng or random.Random()
+        self._queue = []
+        self._last = None
+
+    def next(self) -> Optional[Track]:
+        if not self.tracks:
+            return None
+        if not self._queue:
+            self._queue = self.tracks[:]
+            self._rng.shuffle(self._queue)
+            if len(self._queue) > 1 and self._queue[0] == self._last:
+                self._queue.append(self._queue.pop(0))
+        self._last = self._queue.pop(0)
+        return self._last
+
+
+def decide_occupancy(humans: int, other_bots: int, self_connected: bool) -> str:
+    """방 상황을 보고 할 일을 정해요: "play" / "leave" / "stay".
+
+    - 다른 봇이 있으면: 내가 들어가 있으면 "leave", 아니면 "stay"(들어가지 않고 기다려요)
+    - 다른 봇이 없으면: 사람이 있든 없든 "play" (사람 출입은 음악을 멈추지 않아요)
+    humans 는 지금은 결과에 영향이 없지만, 규칙을 한눈에 보이게 남겨 뒀어요.
+    """
+    if other_bots > 0:
+        return "leave" if self_connected else "stay"
+    return "play"
+
+
+def count_members(members, self_id) -> tuple:
+    """(사람 수, 나 말고 다른 봇 수)"""
+    humans = others = 0
+    for m in members:
+        if m.id == self_id:
+            continue
+        if m.bot:
+            others += 1
+        else:
+            humans += 1
+    return humans, others
+
+
+def find_voice_channel(guild):
+    """이름에 '쉬는방'이 들어 있는 음성 채널 (이모지/장식 무시). 없으면 None."""
+    for ch in getattr(guild, "channels", []):
+        if isinstance(ch, (discord.VoiceChannel, discord.StageChannel)) and REST_ROOM_KEYWORD in ch.name:
+            return ch
+    return None
+
+
+def missing_environment(music_dir=MUSIC_DIR) -> Optional[str]:
+    """재생에 필요한 게 빠져 있으면 한국어 안내문, 괜찮으면 None."""
+    if shutil.which("ffmpeg") is None:
+        return "ffmpeg 가 없어서 쉬는방 음악은 쉬고 있어요. (sudo apt install ffmpeg 로 설치해 주세요)"
+    if importlib.util.find_spec("nacl") is None:
+        return "PyNaCl 이 없어서 쉬는방 음악은 쉬고 있어요. (.venv/bin/pip install -r requirements.txt)"
+    if not load_playlist(music_dir):
+        return "music 폴더에 곡이 없어서 쉬는방 음악은 쉬고 있어요."
+    return None
+
+
+def missing_permissions(channel) -> list:
+    perms = channel.permissions_for(channel.guild.me)
+    return [
+        label
+        for label, ok in {
+            "View Channels (채널 보기)": perms.view_channel,
+            "Connect (연결)": perms.connect,
+            "Speak (말하기)": perms.speak,
+        }.items()
+        if not ok
+    ]
+
+
+class MusicController:
+    def __init__(self, bot, storage, music_dir=MUSIC_DIR):
+        self.bot = bot
+        self.storage = storage
+        self.music_dir = Path(music_dir)
+        self._lists = {}     # guild_id -> ShufflePlaylist
+        self._current = {}   # guild_id -> Track
+        self._join_tasks = {}  # guild_id -> Task
+
+    # ---- 조회 ----
+    def target_channel(self, guild):
+        cfg = self.storage.get_music(guild.id)
+        if not cfg:
+            return None
+        ch = guild.get_channel(cfg.get("voice_channel_id") or 0)
+        if isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
+            return ch
+        return find_voice_channel(guild)
+
+    def status(self, guild):
+        """("off"|"playing"|"waiting", 지금 곡 또는 None)"""
+        cfg = self.storage.get_music(guild.id)
+        if not cfg or not cfg.get("enabled"):
+            return "off", None
+        vc = guild.voice_client
+        if vc is not None and vc.is_connected() and (vc.is_playing() or vc.is_paused()):
+            return "playing", self._current.get(guild.id)
+        return "waiting", None
+
+    # ---- 판단 + 실행 ----
+    async def evaluate(self, guild, delay: float = 0):
+        """방 상황을 보고 나가거나/들어오거나/계속 재생해요. 여러 번 불러도 안전해요."""
+        cfg = self.storage.get_music(guild.id)
+        if not cfg or not cfg.get("enabled"):
+            return
+        if missing_environment(self.music_dir):
+            return
+        ch = self.target_channel(guild)
+        if ch is None:
+            return
+        humans, others = count_members(ch.members, self.bot.user.id)
+        vc = guild.voice_client
+        connected = bool(vc and vc.is_connected() and vc.channel and vc.channel.id == ch.id)
+        action = decide_occupancy(humans, others, connected)
+        if action == "leave":
+            self._cancel_join(guild.id)
+            log.info("다른 봇이 들어왔어요 — 자리를 비켜요 (서버 %s, 채널 %s)", guild.id, ch.id)
+            await self._disconnect(guild)
+        elif action == "play":
+            if connected:
+                if not (vc.is_playing() or vc.is_paused()):
+                    self._play_next(guild, vc)
+            else:
+                self._schedule_join(guild, delay)
+
+    async def evaluate_all(self):
+        for guild in self.bot.guilds:
+            try:
+                await self.evaluate(guild)
+            except Exception as e:
+                log.error("쉬는방 음악 시작 실패: %s (서버 %s)", type(e).__name__, guild.id)
+
+    async def stop(self, guild):
+        """끄기: 재생/접속을 모두 멈춰요."""
+        self._cancel_join(guild.id)
+        await self._disconnect(guild)
+
+    def _cancel_join(self, guild_id):
+        task = self._join_tasks.pop(guild_id, None)
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _disconnect(self, guild):
+        vc = guild.voice_client
+        self._current.pop(guild.id, None)
+        if vc is not None:
+            try:
+                await vc.disconnect(force=True)
+            except Exception as e:
+                log.error("음성 채널 나가기 실패: %s (서버 %s)", type(e).__name__, guild.id)
+
+    def _schedule_join(self, guild, delay):
+        task = self._join_tasks.get(guild.id)
+        if task and not task.done():
+            return
+        self._join_tasks[guild.id] = asyncio.ensure_future(self._join_loop(guild, delay))
+
+    async def _join_loop(self, guild, delay):
+        backoff = BACKOFF_START_SECONDS
+        try:
+            if delay:
+                await asyncio.sleep(delay)
+            while True:
+                cfg = self.storage.get_music(guild.id)
+                ch = self.target_channel(guild)
+                if not cfg or not cfg.get("enabled") or ch is None:
+                    return
+                humans, others = count_members(ch.members, self.bot.user.id)
+                if decide_occupancy(humans, others, False) != "play":
+                    return  # 다른 봇이 있으면 포기. 그 봇이 나가면 다시 불려요
+                if missing_permissions(ch):
+                    log.warning("쉬는방 음악: 권한이 부족해요 (서버 %s, 채널 %s)", guild.id, ch.id)
+                else:
+                    try:
+                        vc = guild.voice_client
+                        if vc is not None and vc.is_connected():
+                            if vc.channel.id != ch.id:
+                                await vc.move_to(ch)
+                        else:
+                            vc = await ch.connect(timeout=20.0, reconnect=True)
+                        self._play_next(guild, vc)
+                        return
+                    except Exception as e:
+                        log.error("음성 채널 접속 실패: %s (서버 %s, 채널 %s)",
+                                  type(e).__name__, guild.id, ch.id)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, BACKOFF_MAX_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._join_tasks.get(guild.id) is asyncio.current_task():
+                self._join_tasks.pop(guild.id, None)
+
+    # ---- 재생 ----
+    def _play_next(self, guild, vc):
+        playlist = self._lists.get(guild.id)
+        if playlist is None:
+            playlist = self._lists[guild.id] = ShufflePlaylist(load_playlist(self.music_dir))
+        track = playlist.next()
+        if track is None:
+            return
+        try:
+            source = discord.FFmpegPCMAudio(str(self.music_dir / track.filename), options="-vn")
+            vc.play(source, after=lambda err, g=guild, v=vc: self._after(g, v, err))
+        except Exception as e:
+            log.error("재생 실패: %s (파일 %s)", type(e).__name__, track.filename)
+            self.bot.loop.call_later(10, lambda: asyncio.ensure_future(self.evaluate(guild)))
+            return
+        self._current[guild.id] = track
+        log.info("재생 시작: %s (서버 %s)", track.filename, guild.id)
+
+    def _after(self, guild, vc, err):
+        """곡이 끝나면(별도 스레드에서 불려요) 다음 곡으로 넘어가요."""
+        if err is not None:
+            log.error("재생 중 오류: %s (서버 %s)", type(err).__name__, guild.id)
+        delay = 5 if err is not None else 0  # 오류 반복 시 바쁘게 돌지 않게
+
+        def go():
+            cfg = self.storage.get_music(guild.id)
+            if cfg and cfg.get("enabled") and vc.is_connected() and guild.voice_client is vc:
+                asyncio.ensure_future(self.evaluate(guild))
+
+        self.bot.loop.call_soon_threadsafe(lambda: self.bot.loop.call_later(delay, go))
+
+    # ---- 이벤트 ----
+    async def on_voice_state_update(self, member, before, after):
+        guild = member.guild
+        cfg = self.storage.get_music(guild.id)
+        if not cfg or not cfg.get("enabled"):
+            return
+        ch = self.target_channel(guild)
+        if ch is None:
+            return
+        ids = {getattr(before.channel, "id", None), getattr(after.channel, "id", None)}
+        mine = self.bot.user is not None and member.id == self.bot.user.id
+        if ch.id in ids or mine:
+            try:
+                await self.evaluate(guild, delay=REJOIN_DELAY_SECONDS)
+            except Exception as e:
+                log.error("쉬는방 음악 판단 실패: %s (서버 %s)", type(e).__name__, guild.id)

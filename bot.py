@@ -8,6 +8,7 @@ from discord import app_commands
 
 import config
 from storage import Storage
+import music
 import welcome
 from views import GuideView, PostView, WorryModal, init_services, services
 
@@ -27,6 +28,7 @@ class AnonWorryBot(discord.Client):
         self.members_enabled = members
         self.tree = app_commands.CommandTree(self)
         init_services(storage)
+        self.music = music.MusicController(self, storage)
         register_commands(self.tree)
 
     async def setup_hook(self):
@@ -37,7 +39,20 @@ class AnonWorryBot(discord.Client):
 
     async def on_ready(self):
         log.info("봇이 준비됐어요! (서버 %d개)", len(self.guilds))
+        try:
+            problem = music.missing_environment()
+            if problem:
+                log.warning(problem)  # 고민/환영 기능은 그대로 동작해요
+            else:
+                await self.music.evaluate_all()
+        except Exception as e:
+            log.error("쉬는방 음악 시작 실패: %s", type(e).__name__)
 
+    async def on_voice_state_update(self, member, before, after):
+        try:
+            await self.music.on_voice_state_update(member, before, after)
+        except Exception as e:
+            log.error("쉬는방 음악 이벤트 오류: %s", type(e).__name__)
 
     async def on_member_join(self, member: discord.Member):
         channel_id = services().storage.get_welcome_channel(member.guild.id)
@@ -146,6 +161,63 @@ def register_commands(tree: app_commands.CommandTree):
                 "Developer Portal > Bot > Privileged Gateway Intents 에서 Server Members Intent 를 켜고 "
                 "봇을 다시 켜 줘!"
             )
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @tree.command(name="쉬는방음악설정", description="쉬는방에서 잔잔한 고전음악을 틀어요 (관리자 전용)")
+    @app_commands.describe(채널="음악을 틀 음성 채널 (비우면 지금 들어와 있는 음성 채널)")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def setup_music(
+        interaction: discord.Interaction, 채널: Optional[discord.VoiceChannel] = None
+    ):
+        target = 채널 or interaction.channel
+        if not isinstance(target, discord.VoiceChannel):
+            await interaction.response.send_message(
+                "음성 채널을 골라 줘! `채널` 칸에서 쉬는방 음성 채널을 선택하면 돼 🎧", ephemeral=True
+            )
+            return
+        missing = music.missing_permissions(target)
+        problem = music.missing_environment()
+        storage = services().storage
+        storage.set_music(interaction.guild_id, target.id, True)
+        text = f"쉬는방 음악을 {target.mention} 에 정했어 🎻 사람이 없어도, 사람만 있어도 잔잔한 고전음악이 나올 거야!"
+        if missing:
+            text += "\n근데 그 채널에서 봇 권한이 부족해 😢 이 권한을 켜 줘: " + ", ".join(missing)
+            text += "\n(초대 링크에 Connect/Speak 가 없었다면 봇을 다시 초대해야 할 수도 있어)"
+        if problem:
+            text += "\n" + problem
+        await interaction.response.defer(ephemeral=True)
+        if not missing and not problem:
+            await interaction.client.music.evaluate(interaction.guild)
+            kind, _ = interaction.client.music.status(interaction.guild)
+            if kind != "playing":
+                text += "\n지금은 다른 봇이 있거나 접속 중이야. 잠시 뒤에 `/지금방송` 으로 확인해 줘!"
+        await interaction.followup.send(text, ephemeral=True)
+
+    @tree.command(name="쉬는방음악끄기", description="쉬는방 음악을 끄고 나가요 (관리자 전용)")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def stop_music(interaction: discord.Interaction):
+        services().storage.disable_music(interaction.guild_id)
+        await interaction.client.music.stop(interaction.guild)
+        await interaction.response.send_message(
+            "쉬는방 음악을 껐어 🌙 다시 켜려면 `/쉬는방음악설정` 을 쓰면 돼!", ephemeral=True
+        )
+
+    @tree.command(name="지금방송", description="쉬는방 음악이 지금 나오는지 알려줘요")
+    @app_commands.guild_only()
+    async def now_playing(interaction: discord.Interaction):
+        kind, track = interaction.client.music.status(interaction.guild)
+        if kind == "playing" and track:
+            text = f"🎻 지금 나오는 곡: **{track.display}**"
+        elif kind == "playing":
+            text = "🎻 쉬는방에서 음악이 나오는 중이야!"
+        elif kind == "waiting":
+            text = "⏳ 지금은 쉬고 있어. 다른 봇이 방에 있거나 다시 들어가는 중일 거야. 곧 다시 틀게!"
+        else:
+            text = "🌙 쉬는방 음악은 꺼져 있어. 관리자가 `/쉬는방음악설정` 으로 켤 수 있어!"
         await interaction.response.send_message(text, ephemeral=True)
 
     @tree.error

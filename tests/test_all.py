@@ -29,7 +29,7 @@ def test_bot_object_and_commands_build_without_connecting():
     with tempfile.TemporaryDirectory() as d:
         b = bot.AnonWorryBot(Storage(Path(d) / "s.json"))
         names = {c.name for c in b.tree.get_commands()}
-        assert names == {"고민", "고민방설정", "입장방설정"}
+        assert names == {"고민", "고민방설정", "입장방설정", "쉬는방음악설정", "쉬는방음악끄기", "지금방송"}
         assert not b.intents.message_content
 
 
@@ -168,7 +168,7 @@ def test_ensure_running_without_token(tmp_path):
 
     work = tmp_path / "proj"
     work.mkdir()
-    for name in ["bot.py", "config.py", "cooldown.py", "storage.py", "views.py", "welcome.py",
+    for name in ["bot.py", "config.py", "cooldown.py", "storage.py", "views.py", "welcome.py", "music.py",
                  "run.sh", "ensure_running.sh", "requirements.txt"]:
         shutil.copy(ROOT / name, work / name)
     (work / ".venv").symlink_to(ROOT / ".venv")  # .env 는 복사하지 않아요
