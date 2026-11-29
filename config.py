@@ -44,3 +44,21 @@ BAD_TOKEN_MESSAGE = (
 def get_token() -> str:
     """환경변수에서 토큰을 읽어요. 없으면 빈 문자열."""
     return os.environ.get(TOKEN_ENV_NAME, "").strip()
+
+
+# 서버 멤버 인텐트(입장 환영 카드용). 기본은 켜서 시도하고, 포털에서 꺼져 있으면 자동으로 끄고 다시 접속해요.
+# 처음부터 끄고 싶으면 환경변수 ANON_BOT_MEMBERS_INTENT=off (또는 0/false/no)
+MEMBERS_INTENT_ENV_NAME = "ANON_BOT_MEMBERS_INTENT"
+
+MEMBERS_INTENT_OFF_WARNING = (
+    "⚠️ 서버 멤버 인텐트(Server Members Intent)가 꺼져 있어서 입장 환영 카드는 잠시 꺼 둘게요. "
+    "고민 기능과 슬래시 명령어는 그대로 동작해요. "
+    "카드를 쓰려면 Developer Portal > Bot > Privileged Gateway Intents 에서 "
+    "Server Members Intent 를 켜고 Save Changes 를 누른 뒤 봇을 다시 켜 주세요."
+)
+
+
+def members_intent_wanted() -> bool:
+    """환경변수로 멤버 인텐트를 끌 수 있어요. 기본은 True."""
+    value = os.environ.get(MEMBERS_INTENT_ENV_NAME, "").strip().lower()
+    return value not in ("off", "0", "false", "no")

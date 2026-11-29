@@ -1,21 +1,30 @@
 """익명 고민봇 진입점.  실행: ./run.sh  또는  .venv/bin/python bot.py"""
 import logging
 import sys
+from typing import Optional
 
 import discord
 from discord import app_commands
 
 import config
 from storage import Storage
+import welcome
 from views import GuideView, PostView, WorryModal, init_services, services
 
 log = logging.getLogger("anonworry")
 
 
+def make_intents(members: bool) -> discord.Intents:
+    """기본 intents + (선택) 서버 멤버 인텐트. Message Content Intent 는 필요 없어요."""
+    intents = discord.Intents.default()
+    intents.members = members
+    return intents
+
+
 class AnonWorryBot(discord.Client):
-    def __init__(self, storage: Storage):
-        # 기본 intents 만 써요. Message Content Intent 는 필요 없어요.
-        super().__init__(intents=discord.Intents.default())
+    def __init__(self, storage: Storage, members: bool = True):
+        super().__init__(intents=make_intents(members))
+        self.members_enabled = members
         self.tree = app_commands.CommandTree(self)
         init_services(storage)
         register_commands(self.tree)
@@ -28,6 +37,24 @@ class AnonWorryBot(discord.Client):
 
     async def on_ready(self):
         log.info("봇이 준비됐어요! (서버 %d개)", len(self.guilds))
+
+
+    async def on_member_join(self, member: discord.Member):
+        channel_id = services().storage.get_welcome_channel(member.guild.id)
+        if not channel_id:
+            return  # 입장방을 안 정한 서버
+        channel = member.guild.get_channel(channel_id)
+        if channel is None:
+            log.error("환영 카드 실패: 채널을 찾을 수 없어요")
+            return
+        try:
+            await channel.send(
+                embed=welcome.build_embed(member, member.guild),
+                view=welcome.build_view(member.guild),
+                allowed_mentions=discord.AllowedMentions(users=[member]),
+            )
+        except Exception as e:  # 에러 종류만 기록 (멤버 정보 없음)
+            log.error("환영 카드 실패: %s", type(e).__name__)
 
 
 def register_commands(tree: app_commands.CommandTree):
@@ -85,6 +112,42 @@ def register_commands(tree: app_commands.CommandTree):
             f"고민방을 {채널.mention} 으로 정했어 🌿 안내 메시지도 올려 뒀어!", ephemeral=True
         )
 
+    @tree.command(name="입장방설정", description="새 멤버 환영 카드가 올라올 채널을 정해요 (관리자 전용)")
+    @app_commands.describe(채널="환영 카드가 올라올 텍스트 채널 (비우면 지금 채널)")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def setup_welcome(
+        interaction: discord.Interaction, 채널: Optional[discord.TextChannel] = None
+    ):
+        target = 채널 or interaction.channel
+        if not isinstance(target, discord.TextChannel):
+            await interaction.response.send_message(
+                "여기선 정할 수 없어 😢 환영 카드가 올라올 텍스트 채널을 골라 줘!", ephemeral=True
+            )
+            return
+        services().storage.set_welcome_channel(interaction.guild_id, target.id)
+        perms = target.permissions_for(target.guild.me)
+        missing = [
+            name
+            for name, ok in {
+                "View Channels": perms.view_channel,
+                "Send Messages": perms.send_messages,
+                "Embed Links": perms.embed_links,
+            }.items()
+            if not ok
+        ]
+        text = f"입장방을 {target.mention} 으로 정했어 🛏️ 새 손님이 오면 여기에 환영 카드가 올라와!"
+        if missing:
+            text += "\n근데 그 채널에서 봇 권한이 부족해 😢 이 권한을 켜 줘: " + ", ".join(missing)
+        if not getattr(interaction.client, "members_enabled", True):
+            text += (
+                "\n참고로 지금은 서버 멤버 인텐트가 꺼져 있어서 카드가 안 올라가. "
+                "Developer Portal > Bot > Privileged Gateway Intents 에서 Server Members Intent 를 켜고 "
+                "봇을 다시 켜 줘!"
+            )
+        await interaction.response.send_message(text, ephemeral=True)
+
     @tree.error
     async def on_tree_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
         if isinstance(error, app_commands.MissingPermissions):
@@ -110,6 +173,18 @@ def load_env():
     load_dotenv(config.BASE_DIR / ".env")
 
 
+def run_with_fallback(token: str, storage: Storage, members: bool, bot_factory=AnonWorryBot) -> int:
+    """멤버 인텐트로 먼저 접속하고, 포털에서 꺼져 있어 거절되면 끈 채로 다시 접속해요."""
+    try:
+        bot_factory(storage, members=members).run(token, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        if not members:
+            raise
+        log.warning(config.MEMBERS_INTENT_OFF_WARNING)
+        bot_factory(storage, members=False).run(token, log_handler=None)
+    return 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     load_env()
@@ -123,13 +198,12 @@ def main(argv=None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    bot = AnonWorryBot(Storage(config.STATE_FILE))
+    storage = Storage(config.STATE_FILE)
     try:
-        bot.run(token, log_handler=None)
+        return run_with_fallback(token, storage, config.members_intent_wanted())
     except discord.LoginFailure:
         print(config.BAD_TOKEN_MESSAGE)
         return config.EXIT_TOKEN_PROBLEM
-    return 0
 
 
 if __name__ == "__main__":
