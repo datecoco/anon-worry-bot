@@ -27,6 +27,9 @@ REST_ROOM_KEYWORD = "쉬는방"
 REJOIN_DELAY_SECONDS = 12  # 다른 봇이 나간 뒤 다시 들어오기 전 대기 (들락날락 방지)
 BACKOFF_START_SECONDS = 5
 BACKOFF_MAX_SECONDS = 300  # 재접속 간격 최대 5분
+WATCHDOG_INTERVAL_SECONDS = 30  # 워치독 점검 간격
+WATCHDOG_IDLE_LIMIT = 2  # 연결돼 있는데 소리가 없는 상태가 연속 이만큼이면(약 1분) 재생 재개
+CLEANUP_PAUSE_SECONDS = 1.5  # 죽은 연결을 정리한 뒤 다시 접속하기 전 잠깐 쉬는 시간
 
 MUSIC_DIR = config.BASE_DIR / "music"
 
@@ -109,6 +112,24 @@ def decide_occupancy(humans: int, other_bots: int, self_connected: bool) -> str:
     return "play"
 
 
+def decide_watchdog(other_bots: int, has_vc: bool, connected: bool, busy: bool, idle_ticks: int) -> str:
+    """워치독 점검 결과: "yield" / "reconnect" / "resume" / "wait" / "ok".
+
+    - yield: 다른 봇이 방에 있어요 — 아무것도 하지 않고 양보해요
+    - reconnect: 음성 연결이 없거나 죽었어요 (voice_client 가 있어도 is_connected 가 False)
+    - resume: 연결은 됐는데 연속으로 재생이 멈춰 있어요 (idle_ticks 는 이번 점검 전까지의 연속 횟수)
+    - wait: 재생이 멈춘 걸 처음 봤어요 — 한 번 더 지켜봐요
+    - ok: 정상
+    """
+    if other_bots > 0:
+        return "yield"
+    if not has_vc or not connected:
+        return "reconnect"
+    if busy:
+        return "ok"
+    return "resume" if idle_ticks + 1 >= WATCHDOG_IDLE_LIMIT else "wait"
+
+
 def count_members(members, self_id) -> tuple:
     """(사람 수, 나 말고 다른 봇 수)"""
     humans = others = 0
@@ -180,6 +201,8 @@ class MusicController:
         self._lists = {}     # guild_id -> ShufflePlaylist
         self._current = {}   # guild_id -> Track
         self._join_tasks = {}  # guild_id -> Task
+        self._idle_ticks = {}  # guild_id -> 워치독이 연속으로 본 "연결됐지만 재생 안 함" 횟수
+        self._watchdog_task = None
 
     # ---- 조회 ----
     def target_channel(self, guild):
@@ -244,6 +267,71 @@ class MusicController:
         if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
 
+    async def _force_cleanup(self, guild, reason: str):
+        """죽었거나 어긋난 voice_client 를 강제로 정리해요 (예외는 무시)."""
+        vc = guild.voice_client
+        self._current.pop(guild.id, None)
+        if vc is None:
+            return
+        log.warning("음성 연결 강제 정리: %s (서버 %s)", reason, guild.id)
+        try:
+            await vc.disconnect(force=True)
+        except Exception as e:
+            log.error("음성 연결 정리 중 오류(무시): %s (서버 %s)", type(e).__name__, guild.id)
+
+    # ---- 워치독 ----
+    def start_watchdog(self):
+        """워치독 시작 (on_ready 가 여러 번 불려도 한 개만 돌아요)."""
+        if self._watchdog_task and not self._watchdog_task.done():
+            return
+        self._watchdog_task = asyncio.ensure_future(self._watchdog_loop())
+
+    def stop_watchdog(self):
+        task, self._watchdog_task = self._watchdog_task, None
+        if task and not task.done():
+            task.cancel()
+
+    async def _watchdog_loop(self):
+        while True:
+            await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
+            for guild in list(self.bot.guilds):
+                try:
+                    await self.watchdog_check(guild)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.error("쉬는방 음악 워치독 오류: %s (서버 %s)", type(e).__name__, guild.id)
+
+    async def watchdog_check(self, guild) -> Optional[str]:
+        """서버 하나를 점검해요. 설정이 꺼져 있거나 할 일이 없으면 None, 아니면 판단 결과."""
+        cfg = self.storage.get_music(guild.id)
+        if not cfg or not cfg.get("enabled") or missing_environment(self.music_dir):
+            self._idle_ticks.pop(guild.id, None)
+            return None
+        ch = self.target_channel(guild)
+        if ch is None:
+            return None
+        _, others = count_members(ch.members, self.bot.user.id)
+        vc = guild.voice_client
+        connected = bool(vc is not None and vc.is_connected())
+        busy = connected and bool(vc.is_playing() or vc.is_paused())
+        idle = self._idle_ticks.get(guild.id, 0)
+        action = decide_watchdog(others, vc is not None, connected, busy, idle)
+        self._idle_ticks[guild.id] = idle + 1 if action in ("wait", "resume") else 0
+        if action == "resume":
+            self._idle_ticks[guild.id] = 0
+            log.warning("재생이 멈춰 있어 다시 시작해요 (서버 %s, 채널 %s)", guild.id, ch.id)
+            self._play_next(guild, vc)
+        elif action == "reconnect":
+            task = self._join_tasks.get(guild.id)
+            if task and not task.done():
+                return "wait"  # 이미 접속을 시도하는 중이에요 (백오프 유지, 중복 태스크 없음)
+            log.warning("음성 연결이 끊긴 상태예요 — 재접속해요 (서버 %s, 채널 %s)", guild.id, ch.id)
+            if vc is not None:
+                await self._force_cleanup(guild, "연결 끊김")
+            self._schedule_join(guild, REJOIN_DELAY_SECONDS)
+        return action
+
     async def _disconnect(self, guild):
         vc = guild.voice_client
         self._current.pop(guild.id, None)
@@ -277,16 +365,25 @@ class MusicController:
                 else:
                     try:
                         vc = guild.voice_client
-                        if vc is not None and vc.is_connected():
-                            if vc.channel.id != ch.id:
-                                await vc.move_to(ch)
-                        else:
+                        if vc is not None and (not vc.is_connected() or vc.channel is None
+                                               or vc.channel.id != ch.id):
+                            # 죽은 연결/다른 채널: 먼저 강제 정리하고 잠깐 쉰 뒤 새로 접속해요
+                            await self._force_cleanup(guild, "연결 끊김 또는 다른 채널")
+                            await asyncio.sleep(CLEANUP_PAUSE_SECONDS)
+                            vc = None
+                        if vc is None:
                             vc = await ch.connect(timeout=20.0, reconnect=True)
                         self._play_next(guild, vc)
                         return
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as e:
                         log.error("음성 채널 접속 실패: %s (서버 %s, 채널 %s)",
                                   type(e).__name__, guild.id, ch.id)
+                        if isinstance(e, discord.ClientException):
+                            # 'Already connected' 등: 남은 연결을 강제 정리하고 재시도
+                            await self._force_cleanup(guild, "ClientException")
+                            await asyncio.sleep(CLEANUP_PAUSE_SECONDS)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX_SECONDS)
         except asyncio.CancelledError:

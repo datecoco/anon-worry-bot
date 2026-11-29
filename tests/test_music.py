@@ -130,3 +130,154 @@ def test_davey_warning_when_missing():
         raise music.importlib.metadata.PackageNotFoundError(name)
 
     assert "davey" in music.davey_warning(raise_missing)
+
+
+# ---- 워치독 ----
+def test_decide_watchdog_rules():
+    d = music.decide_watchdog
+    assert d(1, True, True, True, 0) == "yield"        # 다른 봇이 있으면 양보
+    assert d(2, False, False, False, 5) == "yield"
+    assert d(0, False, False, False, 0) == "reconnect"  # voice_client 없음
+    assert d(0, True, False, False, 0) == "reconnect"   # 있지만 죽음
+    assert d(0, True, False, True, 0) == "reconnect"    # 재생 중으로 보여도 연결이 죽었으면
+    assert d(0, True, True, True, 0) == "ok"
+    assert d(0, True, True, False, 0) == "wait"         # 처음 멈춘 걸 봄
+    assert d(0, True, True, False, 1) == "resume"       # 연속 2번째
+
+
+def _guild_with(vc, enabled=True, others=0):
+    import asyncio
+    members = [SimpleNamespace(id=99, bot=True)] * others
+    ch = SimpleNamespace(id=7, name="쉬는방", members=members)
+    guild = SimpleNamespace(id=1, voice_client=vc, get_channel=lambda i: None,
+                            channels=[], me=None)
+    storage = SimpleNamespace(get_music=lambda gid: {"enabled": enabled, "voice_channel_id": 7})
+    ctl = music.MusicController(SimpleNamespace(user=SimpleNamespace(id=5), guilds=[guild]), storage)
+    ctl.target_channel = lambda g: ch
+    return ctl, guild, ch
+
+
+class _DeadVC:
+    def __init__(self):
+        self.disconnects = []
+        self.channel = None
+
+    def is_connected(self):
+        return False
+
+    def is_playing(self):
+        return False
+
+    def is_paused(self):
+        return False
+
+    async def disconnect(self, force=False):
+        self.disconnects.append(force)
+
+
+def test_watchdog_cleans_dead_vc_and_schedules_join(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+
+    async def run():
+        vc = _DeadVC()
+        ctl, guild, _ = _guild_with(vc)
+        scheduled = []
+        ctl._schedule_join = lambda g, delay: scheduled.append(delay)
+        assert await ctl.watchdog_check(guild) == "reconnect"
+        assert vc.disconnects == [True]
+        assert scheduled == [music.REJOIN_DELAY_SECONDS]
+
+    asyncio.run(run())
+
+
+def test_watchdog_yields_to_other_bot(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+
+    async def run():
+        vc = _DeadVC()
+        ctl, guild, _ = _guild_with(vc, others=1)
+        ctl._schedule_join = lambda g, d: pytest.fail("양보해야 해요")
+        assert await ctl.watchdog_check(guild) == "yield"
+        assert vc.disconnects == []
+
+    asyncio.run(run())
+
+
+def test_watchdog_resumes_after_two_idle_ticks(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+
+    async def run():
+        vc = _DeadVC()
+        vc.is_connected = lambda: True
+        vc.channel = SimpleNamespace(id=7)
+        ctl, guild, _ = _guild_with(vc)
+        played = []
+        ctl._play_next = lambda g, v: played.append(v)
+        assert await ctl.watchdog_check(guild) == "wait"
+        assert played == []
+        assert await ctl.watchdog_check(guild) == "resume"
+        assert played == [vc]
+
+    asyncio.run(run())
+
+
+def test_join_loop_cleans_dead_vc_before_connect(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(music, "CLEANUP_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(music, "missing_permissions", lambda ch: [])
+
+    async def run():
+        vc = _DeadVC()
+        ctl, guild, ch = _guild_with(vc)
+        new_vc = SimpleNamespace()
+        order = []
+
+        async def connect(timeout, reconnect):
+            order.append(("connect", list(vc.disconnects)))
+            return new_vc
+
+        ch.connect = connect
+        ctl._play_next = lambda g, v: order.append(("play", v))
+        await ctl._join_loop(guild, 0)
+        assert order[0] == ("connect", [True])  # 정리(disconnect) 후에 connect
+        assert order[1] == ("play", new_vc)
+
+    asyncio.run(run())
+
+
+def test_join_loop_cleans_up_on_client_exception(monkeypatch):
+    import asyncio
+    import discord
+    monkeypatch.setattr(music, "CLEANUP_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(music, "BACKOFF_START_SECONDS", 0)
+    monkeypatch.setattr(music, "missing_permissions", lambda ch: [])
+
+    async def run():
+        stale = _DeadVC()
+        ctl, guild, ch = _guild_with(None)
+        orig_disconnect = stale.disconnect
+
+        async def disconnect(force=False):
+            await orig_disconnect(force)
+            guild.voice_client = None  # 실제 discord.py 처럼 정리되면 사라져요
+
+        stale.disconnect = disconnect
+        calls = []
+
+        async def connect(timeout, reconnect):
+            calls.append(1)
+            if len(calls) == 1:
+                guild.voice_client = stale  # 'Already connected' 상태 재현
+                raise discord.ClientException("Already connected to a voice channel.")
+            return SimpleNamespace()
+
+        ch.connect = connect
+        ctl._play_next = lambda g, v: None
+        await ctl._join_loop(guild, 0)
+        assert len(calls) == 2
+        assert stale.disconnects == [True]
+
+    asyncio.run(run())

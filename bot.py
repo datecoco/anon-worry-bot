@@ -39,6 +39,7 @@ class AnonWorryBot(discord.Client):
 
     async def on_ready(self):
         log.info("봇이 준비됐어요! (서버 %d개)", len(self.guilds))
+        self.music.start_watchdog()  # 중복 시작은 알아서 막아요
         try:
             dave_problem = music.davey_warning()
             if dave_problem:
@@ -50,6 +51,10 @@ class AnonWorryBot(discord.Client):
                 await self.music.evaluate_all()
         except Exception as e:
             log.error("쉬는방 음악 시작 실패: %s", type(e).__name__)
+
+    async def close(self):
+        self.music.stop_watchdog()
+        await super().close()
 
     async def on_voice_state_update(self, member, before, after):
         try:
