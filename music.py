@@ -47,8 +47,6 @@ class Track:
 
 
 PLAYLIST = (
-    Track("bach-wtc1-prelude-c-major-bwv846-ishizaka.ogg",
-          "평균율 1권 전주곡 1번 다장조 BWV 846", "바흐", "Kimiko Ishizaka"),
     Track("satie-gymnopedie-1-teknopazzo.ogg", "짐노페디 1번", "에릭 사티", "Teknopazzo"),
     Track("satie-gymnopedie-3-teknopazzo.ogg", "짐노페디 3번", "에릭 사티", "Teknopazzo"),
     Track("chopin-nocturne-op9-no2-johnston.ogg",
@@ -59,8 +57,6 @@ PLAYLIST = (
           "녹턴 작품 15-1 바장조", "쇼팽", "Luke Faulkner"),
     Track("ravel-pavane-pracchia78.ogg",
           "죽은 왕녀를 위한 파반", "라벨", "Pracchia-78"),
-    Track("vivaldi-winter-largo-modena.ogg",
-          "사계 '겨울' 2악장 Largo RV 297", "비발디", "The Modena Chamber Orchestra"),
     Track("debussy-clair-de-lune-goedhart.ogg",
           "달빛 (Clair de lune)", "드뷔시", "Laurens Goedhart",
           credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
@@ -289,7 +285,7 @@ class MusicController:
         if track is None:
             return
         try:
-            source = discord.FFmpegPCMAudio(str(self.music_dir / track.filename), options="-vn")
+            source = discord.FFmpegPCMAudio(str(self.music_dir / track.filename), options="-vn -af loudnorm=I=-16:TP=-1.5:LRA=11")
             vc.play(source, after=lambda err, g=guild, v=vc: self._after(g, v, err))
         except Exception as e:
             log.error("재생 실패: %s (파일 %s)", type(e).__name__, track.filename)
