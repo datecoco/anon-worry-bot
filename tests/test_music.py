@@ -1,4 +1,5 @@
 import json
+import random
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +61,31 @@ def test_shuffle_covers_all_and_no_immediate_repeat():
     assert set(first) == set(tracks)
     seq = first + [pl.next() for _ in range(200)]
     assert all(a != b for a, b in zip(seq, seq[1:]))
+
+
+def test_first_track_is_mendelssohn_then_shuffles_without_duplicate():
+    tracks = music.load_playlist(ROOT / "music")
+    for seed in range(20):
+        pl = music.ShufflePlaylist(tracks, rng=random.Random(seed))
+        first_round = [pl.next() for _ in range(len(tracks))]
+        assert first_round[0].filename == music.FIRST_TRACK_FILENAME
+        assert sorted(t.filename for t in first_round) == sorted(t.filename for t in tracks)  # 중복 없음
+        seq = first_round + [pl.next() for _ in range(100)]
+        assert all(a != b for a, b in zip(seq, seq[1:]))
+    # 이후 바퀴의 첫 곡은 기존처럼 섞여요
+    later = set()
+    for seed in range(30):
+        pl = music.ShufflePlaylist(tracks, rng=random.Random(seed))
+        for _ in range(len(tracks)):
+            pl.next()
+        later.add(pl.next().filename)
+    assert len(later) > 1
+
+
+def test_first_track_missing_falls_back_to_plain_shuffle():
+    tracks = [t for t in music.load_playlist(ROOT / "music") if t.filename != music.FIRST_TRACK_FILENAME]
+    pl = music.ShufflePlaylist(tracks)
+    assert {pl.next() for _ in range(len(tracks))} == set(tracks)
 
 
 def test_shuffle_single_and_empty():

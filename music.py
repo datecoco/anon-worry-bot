@@ -35,6 +35,7 @@ STATUS_LOG_INTERVAL_SECONDS = 300  # 워치독이 살아 있다는 상태 로그
 CLEANUP_PAUSE_SECONDS = 1.5  # 죽은 연결을 정리한 뒤 다시 접속하기 전 잠깐 쉬는 시간
 
 MUSIC_DIR = config.BASE_DIR / "music"
+FIRST_TRACK_FILENAME = "mendelssohn-violin-concerto-op64-andante-hankyung.ogg"  # 서버별 첫 재생 곡
 
 
 @dataclass(frozen=True)
@@ -79,22 +80,40 @@ def load_playlist(music_dir=MUSIC_DIR) -> list:
 
 
 class ShufflePlaylist:
-    """다 들으면 다시 섞어요. 곡이 2개 이상이면 직전 곡이 바로 또 나오지 않아요."""
+    """다 들으면 다시 섞어요. 곡이 2개 이상이면 직전 곡이 바로 또 나오지 않아요.
 
-    def __init__(self, tracks, rng=None):
+    처음 만들 때의 첫 바퀴는 first_filename 곡으로 시작하고 나머지만 섞어요. (그 곡이 없으면 그냥 섞기)
+    """
+
+    def __init__(self, tracks, rng=None, first_filename=FIRST_TRACK_FILENAME):
         self.tracks = list(tracks)
         self._rng = rng or random.Random()
         self._queue = []
         self._last = None
+        self._first_filename = first_filename
+        self._started = False
+
+    def _first_track(self) -> Optional[Track]:
+        for t in self.tracks:
+            if t.filename == self._first_filename:
+                return t
+        return None
 
     def next(self) -> Optional[Track]:
         if not self.tracks:
             return None
         if not self._queue:
-            self._queue = self.tracks[:]
-            self._rng.shuffle(self._queue)
-            if len(self._queue) > 1 and self._queue[0] == self._last:
-                self._queue.append(self._queue.pop(0))
+            opener = None if self._started else self._first_track()
+            self._started = True
+            if opener is not None:
+                rest = [t for t in self.tracks if t != opener]
+                self._rng.shuffle(rest)
+                self._queue = [opener] + rest
+            else:
+                self._queue = self.tracks[:]
+                self._rng.shuffle(self._queue)
+                if len(self._queue) > 1 and self._queue[0] == self._last:
+                    self._queue.append(self._queue.pop(0))
         self._last = self._queue.pop(0)
         return self._last
 
