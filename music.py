@@ -11,10 +11,12 @@ import asyncio
 import importlib.metadata
 import importlib.util
 import logging
+import os
 import random
 import shutil
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +35,13 @@ WATCHDOG_IDLE_LIMIT = 2  # 연결돼 있는데 소리가 없는 상태가 연속
 FREEZE_FACTOR = 3  # 점검 간격이 기대의 이만큼 이상이면 박스가 멈췄다 깨어난 것으로 봐요
 STATUS_LOG_INTERVAL_SECONDS = 300  # 워치독이 살아 있다는 상태 로그 간격 (5분)
 CLEANUP_PAUSE_SECONDS = 1.5  # 죽은 연결을 정리한 뒤 다시 접속하기 전 잠깐 쉬는 시간
+
+# ---- 3시간 주기 입퇴장 스케줄 (한국 시간 고정 UTC+9, 서머타임 없음) ----
+KST = timezone(timedelta(hours=9))
+CYCLE_BLOCK = timedelta(hours=3)   # 하루(00:00 KST)부터 3시간씩
+CYCLE_ACTIVE = timedelta(hours=2)  # 블록 앞 2시간은 접속, 마지막 1시간은 퇴장
+CYCLE_ENV = "ANON_BOT_MUSIC_CYCLE"  # off 이면 스케줄 없이 항상 접속
+BOUNDARY_MAX_SLEEP_SECONDS = 30  # 경계 타이머가 한 번에 자는 최대 시간 (시계 점프/동결 대비)
 
 MUSIC_DIR = config.BASE_DIR / "music"
 FIRST_TRACK_FILENAME = "mendelssohn-violin-concerto-op64-allegro-hankyung.ogg"  # 서버별 첫 재생 곡
@@ -76,6 +85,44 @@ def load_playlist(music_dir=MUSIC_DIR) -> list:
     if not d.is_dir():
         return []
     return [t for t in PLAYLIST if (d / t.filename).is_file()]
+
+
+def now_kst() -> datetime:
+    return datetime.now(KST)
+
+
+def _to_kst(now: datetime) -> datetime:
+    """시간대가 없는 값은 한국 시간으로 보고, 있는 값(UTC 등)은 한국 시간으로 바꿔요."""
+    return now.replace(tzinfo=KST) if now.tzinfo is None else now.astimezone(KST)
+
+
+def voice_window(now: datetime) -> tuple:
+    """(접속 중인지, 다음 전환 시각(KST)). 순수 함수예요.
+
+    한국 시간 00:00 부터 3시간 블록: 앞 2시간 접속, 마지막 1시간 퇴장.
+    (접속 00-02, 03-05, 06-08, 09-11, 12-14, 15-17, 18-20, 21-23 / 경계 시각 자체는 새 구간에 속해요)
+    """
+    k = _to_kst(now)
+    midnight = k.replace(hour=0, minute=0, second=0, microsecond=0)
+    offset = (k - midnight) % CYCLE_BLOCK
+    block_start = k - offset
+    if offset < CYCLE_ACTIVE:
+        return True, block_start + CYCLE_ACTIVE
+    return False, block_start + CYCLE_BLOCK
+
+
+def next_join_time(now: datetime) -> datetime:
+    """지금 이후 처음으로 접속이 시작되는 시각(KST). 접속 중이면 다음 블록의 시작이에요."""
+    active, change = voice_window(now)
+    return change + (CYCLE_BLOCK - CYCLE_ACTIVE) if active else change
+
+
+def cycle_enabled() -> bool:
+    return os.environ.get(CYCLE_ENV, "").strip().lower() != "off"
+
+
+def hhmm(dt: datetime) -> str:
+    return _to_kst(dt).strftime("%H:%M")
 
 
 class ShufflePlaylist:
@@ -250,6 +297,8 @@ class MusicController:
         self._watchdog_task = None
         self._last_check = {}   # guild_id -> 마지막 워치독 점검 시각(monotonic)
         self._last_status_log = {}  # guild_id -> 마지막 상태 로그 시각(monotonic)
+        self._boundary_task = None
+        self._window_state = None  # 마지막으로 반영한 접속 창 상태 (None = 아직 안 봄)
 
     # ---- 조회 ----
     def target_channel(self, guild):
@@ -261,11 +310,43 @@ class MusicController:
             return ch
         return find_voice_channel(guild)
 
+    def schedule(self):
+        """(접속 시간인지, 다음 전환 시각 KST 또는 None). 스케줄을 끄면 (True, None)."""
+        if not cycle_enabled():
+            return True, None
+        return voice_window(now_kst())
+
+    def _window_active(self) -> bool:
+        """접속 시간인지 알려주고, 퇴장→접속(또는 처음 확인)이면 재생목록을 새로 만들어요."""
+        active, change = self.schedule()
+        if active != self._window_state:
+            first = self._window_state is None
+            self._window_state = active
+            if active:
+                self._lists.clear()  # 접속 시작마다 첫 곡이 다시 멘델스존 1악장
+                if cycle_enabled():
+                    log.info("접속 시간 시작 — %s(KST)까지%s", hhmm(change), " (프로세스 시작 직후)" if first else "")
+                else:
+                    log.info("접속 스케줄 꺼짐 — 항상 접속")
+            else:
+                log.info("퇴장 시간 시작 — %s(KST)에 다시 접속%s", hhmm(change),
+                         " (프로세스 시작 직후)" if first else "")
+        return active
+
+    async def _rest(self, guild):
+        """퇴장 시간: 접속 시도를 멈추고 음성만 끊어요 (봇/게이트웨이는 그대로)."""
+        self._cancel_join(guild.id)
+        if guild.voice_client is not None:
+            log.info("퇴장 시간이라 음성 채널에서 나가요 (서버 %s)", guild.id)
+            await self._disconnect(guild)
+
     def status(self, guild):
-        """("off"|"playing"|"waiting", 지금 곡 또는 None)"""
+        """("off"|"resting"|"playing"|"waiting", 지금 곡 또는 None)"""
         cfg = self.storage.get_music(guild.id)
         if not cfg or not cfg.get("enabled"):
             return "off", None
+        if not self.schedule()[0]:
+            return "resting", None
         vc = guild.voice_client
         if vc is not None and vc.is_connected() and (vc.is_playing() or vc.is_paused()):
             return "playing", self._current.get(guild.id)
@@ -276,6 +357,9 @@ class MusicController:
         """방 상황을 보고 나가거나/들어오거나/계속 재생해요. 여러 번 불러도 안전해요."""
         cfg = self.storage.get_music(guild.id)
         if not cfg or not cfg.get("enabled"):
+            return
+        if not self._window_active():
+            await self._rest(guild)
             return
         if missing_environment(self.music_dir):
             return
@@ -334,11 +418,33 @@ class MusicController:
         if self._watchdog_task is not None:
             log.warning("워치독이 멈춰 있어서 다시 시작해요")
         self._watchdog_task = spawn(self._watchdog_loop(), "워치독")
+        if not (self._boundary_task and not self._boundary_task.done()):
+            self._boundary_task = spawn(self._boundary_loop(), "경계 타이머")
 
     def stop_watchdog(self):
-        task, self._watchdog_task = self._watchdog_task, None
-        if task and not task.done():
-            task.cancel()
+        for attr in ("_watchdog_task", "_boundary_task"):
+            task = getattr(self, attr)
+            setattr(self, attr, None)
+            if task and not task.done():
+                task.cancel()
+
+    async def _boundary_loop(self):
+        """접속/퇴장 경계 시각에 맞춰 깨어나 바로 evaluate_all 해요 (워치독 30초를 기다리지 않아요)."""
+        seen = self._window_active()
+        while True:
+            try:
+                _, change = self.schedule()
+                remaining = (change - now_kst()).total_seconds() if change else BOUNDARY_MAX_SLEEP_SECONDS
+                await asyncio.sleep(min(max(remaining, 0) + 0.02, BOUNDARY_MAX_SLEEP_SECONDS))
+                active = self._window_active()
+                if active != seen:
+                    seen = active
+                    await self.evaluate_all()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.error("경계 타이머 오류(계속 돌아요): %s", type(e).__name__)
+                await asyncio.sleep(5)
 
     async def _watchdog_loop(self):
         last_mono, last_wall = time.monotonic(), time.time()
@@ -374,8 +480,10 @@ class MusicController:
             return
         self._last_status_log[guild.id] = now
         track = self._current.get(guild.id)
-        log.info("워치독 상태: %s (서버 %s, 곡 %s, 연결 %s, 재생 %s, 마지막 점검 후 %s)",
-                 action, guild.id, track.filename if track else "-",
+        active, change = self.schedule()
+        window = ("접속" if active else "퇴장") + (f", {hhmm(change)}(KST)에 전환" if change else ", 스케줄 꺼짐")
+        log.info("워치독 상태: %s (%s, 서버 %s, 곡 %s, 연결 %s, 재생 %s, 마지막 점검 후 %s)",
+                 action, window, guild.id, track.filename if track else "-",
                  "예" if connected else "아니오", "예" if playing else "아니오",
                  f"{int(elapsed)}초" if elapsed is not None else "처음")
 
@@ -389,8 +497,16 @@ class MusicController:
         self._last_check[guild.id] = now
         elapsed = None if prev is None else now - prev
         cfg = self.storage.get_music(guild.id)
-        if not cfg or not cfg.get("enabled") or missing_environment(self.music_dir):
+        if not cfg or not cfg.get("enabled"):
             self._idle_ticks.pop(guild.id, None)
+            return None
+        if not self._window_active():
+            # 퇴장 시간: 재접속/재생 재개 없이, 혹시 남은 연결이 있으면 끊어요 (타이머 보조)
+            self._idle_ticks.pop(guild.id, None)
+            await self._rest(guild)
+            self._log_status(guild, "rest", False, False, elapsed)
+            return "rest"
+        if missing_environment(self.music_dir):
             return None
         ch = self.target_channel(guild)
         if ch is None:
@@ -445,6 +561,8 @@ class MusicController:
                 ch = self.target_channel(guild)
                 if not cfg or not cfg.get("enabled") or ch is None:
                     return
+                if not self._window_active():
+                    return  # 퇴장 시간에는 접속하지 않아요
                 humans, others = count_members(ch.members, self.bot.user.id)
                 if decide_occupancy(humans, others, False) != "play":
                     return  # 다른 봇이 있으면 포기. 그 봇이 나가면 다시 불려요
@@ -461,6 +579,9 @@ class MusicController:
                             vc = None
                         if vc is None:
                             vc = await ch.connect(timeout=20.0, reconnect=True)
+                        if not self._window_active():  # 접속하는 사이 퇴장 시간이 됐어요
+                            await self._disconnect(guild)
+                            return
                         self._play_next(guild, vc)
                         return
                     except asyncio.CancelledError:

@@ -493,3 +493,353 @@ def test_next_track_starts_after_track_ends(tmp_path, monkeypatch):
         await asyncio.sleep(1.5)
 
     asyncio.run(run())
+
+
+# ---- 3시간 주기 스케줄 ----
+from datetime import datetime, timedelta, timezone
+
+_KST = music.KST
+ACTIVE_HOURS = {0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 21, 22}
+
+
+def _kst(h, m=0, s=0, day=1):
+    return datetime(2026, 1, day, h, m, s, tzinfo=_KST)
+
+
+@pytest.mark.parametrize("hour", range(24))
+def test_voice_window_every_hour_boundaries(hour):
+    expected = hour % 3 != 2
+    assert music.voice_window(_kst(hour))[0] is expected
+    assert music.voice_window(_kst(hour, 59, 59))[0] is expected
+    # 경계 직전은 이전 시간의 상태
+    prev = (hour - 1) % 24
+    before = _kst(hour) - timedelta(seconds=1)
+    assert music.voice_window(before)[0] is (prev % 3 != 2)
+
+
+def test_voice_window_next_change():
+    w = music.voice_window
+    assert w(_kst(0)) == (True, _kst(2))
+    assert w(_kst(1, 59, 59)) == (True, _kst(2))
+    assert w(_kst(2)) == (False, _kst(3))
+    assert w(_kst(2, 59, 59)) == (False, _kst(3))
+    assert w(_kst(3)) == (True, _kst(5))
+    assert w(_kst(23, 59, 59)) == (False, _kst(0, day=2))
+    assert w(_kst(21, 30)) == (True, _kst(23))
+    assert w(_kst(23)) == (False, _kst(0, day=2))
+
+
+def test_voice_window_accepts_utc_and_naive():
+    utc = timezone.utc
+    # 2026-01-01 17:00 UTC == 02:00 KST (1/2) → 퇴장
+    assert music.voice_window(datetime(2026, 1, 1, 17, 0, tzinfo=utc)) == (False, _kst(3, day=2))
+    # 14:59:59 UTC == 23:59:59 KST
+    assert music.voice_window(datetime(2026, 1, 1, 14, 59, 59, tzinfo=utc)) == (False, _kst(0, day=2))
+    # 15:00 UTC == 00:00 KST 다음 날 → 접속
+    active, change = music.voice_window(datetime(2026, 1, 1, 15, 0, tzinfo=utc))
+    assert active and change == _kst(2, day=2)
+    assert change.utcoffset() == timedelta(hours=9)
+    # 시간대 없는 값은 KST 로 봐요
+    assert music.voice_window(datetime(2026, 1, 1, 2, 30))[0] is False
+
+
+def test_voice_window_ignores_server_timezone(monkeypatch):
+    import time as _t
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    _t.tzset()
+    try:
+        assert music.voice_window(datetime(2026, 7, 1, 2, 0, tzinfo=_KST))[0] is False
+    finally:
+        monkeypatch.undo()
+        _t.tzset()
+
+
+def test_next_join_time():
+    assert music.next_join_time(_kst(1)) == _kst(3)       # 접속 중 → 다음 블록 시작
+    assert music.next_join_time(_kst(2, 30)) == _kst(3)
+    assert music.next_join_time(_kst(23, 30)) == _kst(0, day=2)
+    assert music.next_join_time(_kst(21)) == _kst(0, day=2)
+
+
+def test_cycle_env_off(monkeypatch):
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE", "off")
+    assert not music.cycle_enabled()
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE", "OFF ")
+    assert not music.cycle_enabled()
+    monkeypatch.delenv("ANON_BOT_MUSIC_CYCLE")
+    assert music.cycle_enabled()
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE", "on")
+    assert music.cycle_enabled()
+
+
+class _Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _cycle_on(monkeypatch, t):
+    monkeypatch.delenv("ANON_BOT_MUSIC_CYCLE", raising=False)
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+    monkeypatch.setattr(music, "missing_permissions", lambda ch: [])
+    clock = _Clock(t)
+    monkeypatch.setattr(music, "now_kst", clock)
+    return clock
+
+
+class _LiveVC(_DeadVC):
+    def __init__(self, channel_id=7):
+        super().__init__()
+        self.channel = SimpleNamespace(id=channel_id)
+        self.playing = False
+
+    def is_connected(self):
+        return True
+
+    def is_playing(self):
+        return self.playing
+
+    async def disconnect(self, force=False):
+        self.disconnects.append(force)
+
+
+def test_rest_window_join_loop_does_not_connect(monkeypatch):
+    import asyncio
+    _cycle_on(monkeypatch, _kst(2, 30))
+
+    async def run():
+        ctl, guild, ch = _guild_with(None)
+
+        async def connect(timeout, reconnect):
+            pytest.fail("퇴장 시간에는 접속하면 안 돼요")
+
+        ch.connect = connect
+        await ctl._join_loop(guild, 0)
+
+    asyncio.run(run())
+
+
+def test_rest_window_evaluate_does_not_join_and_disconnects(monkeypatch):
+    import asyncio
+    _cycle_on(monkeypatch, _kst(5, 10))
+
+    async def run():
+        ctl, guild, _ = _guild_with(None)
+        ctl._schedule_join = lambda g, d: pytest.fail("접속 예약 금지")
+        await ctl.evaluate(guild)
+        vc = _LiveVC()
+        guild.voice_client = vc
+        ctl._play_next = lambda g, v: pytest.fail("재생 금지")
+        await ctl.evaluate(guild)
+        assert vc.disconnects == [True]
+        assert ctl.status(guild) == ("resting", None)
+
+    asyncio.run(run())
+
+
+def test_rest_window_watchdog_and_voice_event_do_not_reconnect(monkeypatch):
+    import asyncio
+    _cycle_on(monkeypatch, _kst(23, 5))
+
+    async def run():
+        ctl, guild, ch = _guild_with(_DeadVC())
+        ctl._schedule_join = lambda g, d: pytest.fail("재접속 금지")
+        ctl._play_next = lambda g, v: pytest.fail("재생 금지")
+        assert await ctl.watchdog_check(guild) == "rest"
+        guild.voice_client = None
+        assert await ctl.watchdog_check(guild) == "rest"
+        member = SimpleNamespace(guild=guild, id=99)
+        state = SimpleNamespace(channel=ch)
+        await ctl.on_voice_state_update(member, state, SimpleNamespace(channel=None))
+        # 퇴장 중에 남은 연결은 워치독이 끊어요
+        vc = _LiveVC()
+        guild.voice_client = vc
+        assert await ctl.watchdog_check(guild) == "rest"
+        assert vc.disconnects == [True]
+
+    asyncio.run(run())
+
+
+def test_join_loop_disconnects_if_window_closes_during_connect(monkeypatch):
+    import asyncio
+    clock = _cycle_on(monkeypatch, _kst(1, 59, 59))
+
+    async def run():
+        ctl, guild, ch = _guild_with(None)
+        new_vc = _LiveVC()
+
+        async def connect(timeout, reconnect):
+            clock.t = _kst(2)
+            guild.voice_client = new_vc
+            return new_vc
+
+        ch.connect = connect
+        ctl._play_next = lambda g, v: pytest.fail("재생 금지")
+        await ctl._join_loop(guild, 0)
+        assert new_vc.disconnects == [True]
+
+    asyncio.run(run())
+
+
+def test_boundary_timer_disconnects_on_time_and_rejoins(monkeypatch):
+    import asyncio
+    clock = _cycle_on(monkeypatch, _kst(1, 59, 59))
+    monkeypatch.setattr(music, "BOUNDARY_MAX_SLEEP_SECONDS", 0.05)
+
+    async def run():
+        vc = _LiveVC()
+        ctl, guild, _ = _guild_with(vc)
+        vc.playing = True
+        joins = []
+        ctl._schedule_join = lambda g, d: joins.append(d)
+        task = asyncio.ensure_future(ctl._boundary_loop())
+        await asyncio.sleep(0.2)
+        assert vc.disconnects == []          # 아직 접속 시간
+        clock.t = _kst(2)                    # 정시 경계
+        await asyncio.sleep(0.2)
+        assert vc.disconnects == [True]
+        guild.voice_client = None
+        clock.t = _kst(3)
+        await asyncio.sleep(0.2)
+        assert joins == [0]                  # 접속 시작에 다시 접속 예약
+        task.cancel()
+
+    asyncio.run(run())
+
+
+def test_boundary_timer_dedup_and_stop(monkeypatch):
+    import asyncio
+    _cycle_on(monkeypatch, _kst(1))
+
+    async def run():
+        ctl, _, _ = _guild_with(None)
+        ctl.start_watchdog()
+        first = ctl._boundary_task
+        ctl.start_watchdog()
+        assert ctl._boundary_task is first
+        ctl.stop_watchdog()
+        await asyncio.sleep(0)
+        assert first.cancelled() or first.done()
+        assert ctl._boundary_task is None
+
+    asyncio.run(run())
+
+
+def test_playlist_resets_to_first_track_when_window_opens(monkeypatch):
+    import asyncio
+    clock = _cycle_on(monkeypatch, _kst(0, 30))
+
+    def first_tracks(ctl, guild):
+        return ctl._lists[guild.id].next().filename
+
+    async def run():
+        ctl, guild, _ = _guild_with(None)
+        ctl.music_dir = ROOT / "music"
+        ctl._schedule_join = lambda g, d: None
+        assert ctl._window_active()
+        ctl._play_next = lambda g, v: None
+        # 프로세스 시작 직후: 첫 곡이 멘델스존
+        assert first_tracks_new(ctl, guild) == music.FIRST_TRACK_FILENAME
+        ctl._lists[guild.id].next()  # 한두 곡 더 진행
+        # 접속 창 도중에는 리셋하지 않아요
+        clock.t = _kst(1)
+        assert ctl._window_active()
+        assert ctl._lists[guild.id]._started
+        # 퇴장 → 접속 전환 시 리셋
+        clock.t = _kst(2, 10)
+        assert not ctl._window_active()
+        clock.t = _kst(3)
+        assert ctl._window_active()
+        assert ctl._lists == {}
+        assert first_tracks_new(ctl, guild) == music.FIRST_TRACK_FILENAME
+
+    def first_tracks_new(ctl, guild):
+        pl = ctl._lists.get(guild.id)
+        if pl is None:
+            pl = ctl._lists[guild.id] = music.ShufflePlaylist(music.load_playlist(ctl.music_dir))
+        return pl.next().filename
+
+    asyncio.run(run())
+
+
+def test_playlist_actually_reset_via_play_next(monkeypatch):
+    clock = _cycle_on(monkeypatch, _kst(0))
+    played = []
+
+    class VC:
+        def play(self, source, after=None):
+            played.append(source)
+
+    monkeypatch.setattr(music.discord, "FFmpegPCMAudio",
+                        lambda path, options=None: SimpleNamespace(path=path, cleanup=lambda: None))
+    ctl, guild, _ = _guild_with(None)
+    ctl.music_dir = ROOT / "music"
+    ctl._window_active()
+    ctl._play_next(guild, VC())
+    ctl._play_next(guild, VC())
+    clock.t = _kst(2)
+    ctl._window_active()
+    clock.t = _kst(3)
+    ctl._window_active()
+    ctl._play_next(guild, VC())
+    assert played[0].path.endswith(music.FIRST_TRACK_FILENAME)
+    assert played[2].path.endswith(music.FIRST_TRACK_FILENAME)
+
+
+def test_cycle_off_always_joins_and_never_rests(monkeypatch):
+    import asyncio
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE", "off")
+    monkeypatch.setattr(music, "missing_environment", lambda *_: None)
+    monkeypatch.setattr(music, "missing_permissions", lambda ch: [])
+    monkeypatch.setattr(music, "now_kst", _Clock(_kst(2, 30)))  # 스케줄이라면 퇴장 시간
+
+    async def run():
+        ctl, guild, ch = _guild_with(None)
+        new_vc = _LiveVC()
+        played = []
+
+        async def connect(timeout, reconnect):
+            return new_vc
+
+        ch.connect = connect
+        ctl._play_next = lambda g, v: played.append(v)
+        await ctl._join_loop(guild, 0)
+        assert played == [new_vc]
+        assert ctl.schedule() == (True, None)
+        assert ctl.status(guild)[0] == "waiting"
+        guild.voice_client = new_vc
+        assert await ctl.watchdog_check(guild) in ("wait", "ok")
+        assert new_vc.disconnects == []
+
+    asyncio.run(run())
+
+
+def test_boundary_loop_logs_and_survives_errors(monkeypatch):
+    import asyncio
+    _cycle_on(monkeypatch, _kst(1))
+    monkeypatch.setattr(music, "BOUNDARY_MAX_SLEEP_SECONDS", 0.01)
+
+    async def run():
+        ctl, _, _ = _guild_with(None)
+        calls = []
+
+        def boom():
+            calls.append(1)
+            raise RuntimeError("x")
+
+        ctl.schedule = boom
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(t):
+            await real_sleep(0)
+
+        monkeypatch.setattr(music.asyncio, "sleep", fast_sleep)
+        ctl._window_active = lambda: True
+        task = asyncio.ensure_future(ctl._boundary_loop())
+        await real_sleep(0.05)
+        assert len(calls) > 1 and not task.done()
+        task.cancel()
+
+    asyncio.run(run())

@@ -171,6 +171,12 @@ def register_commands(tree: app_commands.CommandTree):
             )
         await interaction.response.send_message(text, ephemeral=True)
 
+    def _schedule_line() -> str:
+        if not music.cycle_enabled():
+            return "🕒 지금은 스케줄 없이 항상 들어와 있어."
+        return ("🕒 한국 시간 3시간 주기로 앞 2시간은 들어와서 틀고, 마지막 1시간은 쉬어 "
+                "(00~02, 03~05, 06~08 … 시에 접속 / 02~03, 05~06 … 시에 퇴장)")
+
     @tree.command(name="쉬는방음악설정", description="쉬는방에서 잔잔한 고전음악을 틀어요 (관리자 전용)")
     @app_commands.describe(채널="음악을 틀 음성 채널 (비우면 지금 들어와 있는 음성 채널)")
     @app_commands.guild_only()
@@ -195,6 +201,7 @@ def register_commands(tree: app_commands.CommandTree):
             text += "\n(초대 링크에 Connect/Speak 가 없었다면 봇을 다시 초대해야 할 수도 있어)"
         if problem:
             text += "\n" + problem
+        text += "\n" + _schedule_line()
         await interaction.response.defer(ephemeral=True)
         if not missing and not problem:
             await interaction.client.music.evaluate(interaction.guild)
@@ -218,12 +225,16 @@ def register_commands(tree: app_commands.CommandTree):
     @app_commands.guild_only()
     async def now_playing(interaction: discord.Interaction):
         kind, track = interaction.client.music.status(interaction.guild)
-        if kind == "playing" and track:
-            text = f"🎻 지금 나오는 곡: **{track.display}**"
+        _, change = interaction.client.music.schedule()
+        until = f" ({music.hhmm(change)} KST 까지)" if change else ""
+        if kind == "resting":
+            text = f"지금은 쉬는 시간이야 😴 {music.hhmm(music.next_join_time(music.now_kst()))}(KST)에 다시 들어올게"
+        elif kind == "playing" and track:
+            text = f"🎻 지금 나오는 곡: **{track.display}**{until}"
         elif kind == "playing":
-            text = "🎻 쉬는방에서 음악이 나오는 중이야!"
+            text = f"🎻 쉬는방에서 음악이 나오는 중이야!{until}"
         elif kind == "waiting":
-            text = "⏳ 지금은 쉬고 있어. 다른 봇이 방에 있거나 다시 들어가는 중일 거야. 곧 다시 틀게!"
+            text = "⏳ 지금은 쉬고 있어. 다른 봇이 방에 있거나 다시 들어가는 중일 거야. 곧 다시 틀게!" + until
         else:
             text = "🌙 쉬는방 음악은 꺼져 있어. 관리자가 `/쉬는방음악설정` 으로 켤 수 있어!"
         await interaction.response.send_message(text, ephemeral=True)
