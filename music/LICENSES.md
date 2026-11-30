@@ -10,7 +10,7 @@ CC BY-SA, FAL, 라이선스가 불명확한 녹음은 쓰지 않아요.
 | 2 | `chopin-nocturne-op9-no2-johnston.ogg` | 녹턴 작품 9-2 내림마장조 | 쇼팽 | Peter Johnston (Musopen) | CC0 1.0 | Musopen 녹음이 CC0 로 공개 |
 | 3 | `ravel-pavane-pracchia78.ogg` | 죽은 왕녀를 위한 파반 | 라벨 | Pracchia-78 (own work) | Public domain (PD-self) | 업로더 본인 녹음이 PD, 작곡(1899)도 PD |
 | 4 | `debussy-clair-de-lune-goedhart.ogg` | 「달빛」(Clair de lune), 베르가마스크 모음곡 3번 | 드뷔시 | Laurens Goedhart (piano, 2011) | **CC BY 3.0** (녹음) | 녹음이 CC BY 라서 `/지금방송` 에 연주자·라이선스를 함께 표시해요. 작곡(1918 사망)은 PD |
-| 5 | `mendelssohn-violin-concerto-op64-allegro-hankyung.ogg` | 바이올린 협주곡 마단조 작품 64 1악장 Allegro molto appassionato | 멘델스존 | Hankyung Arte Philharmonic | **CC BY 3.0** (녹음) | 봇 시작 후 첫 곡. Commons 파일 페이지가 YouTube CC-BY(CC BY 3.0)로 표기. `/지금방송` 에 연주자·라이선스를 함께 표시해요. 작곡(1847 사망)은 PD |
+| 5 | `mendelssohn-violin-concerto-op64-allegro-hankyung.ogg` | 바이올린 협주곡 마단조 작품 64 1악장 Allegro molto appassionato | 멘델스존 | Hankyung Arte Philharmonic | **CC BY 3.0** (녹음) | 봇 시작 후 첫 곡. **편집됨(발췌·페이드아웃)**: 원본 13:52 중 0:00~4:58만 사용. Commons 파일 페이지가 YouTube CC-BY(CC BY 3.0)로 표기. `/지금방송` 에 연주자·라이선스를 함께 표시해요. 작곡(1847 사망)은 PD |
 
 ## 출처 (Wikimedia Commons)
 
@@ -28,7 +28,9 @@ CC BY-SA, FAL, 라이선스가 불명확한 녹음은 쓰지 않아요.
 (https://creativecommons.org/licenses/by/3.0/). 원본을 ogg 로 인코딩한 파일을 그대로 사용했고 수정은 하지 않았어요.
 
 "Mendelssohn's Violin Concerto in E minor, Op. 64 - I. Allegro molto appassionato" by Hankyung Arte Philharmonic, licensed under CC BY 3.0
-(https://creativecommons.org/licenses/by/3.0/). 원본 파일을 그대로 사용했고 수정은 하지 않았어요.
+(https://creativecommons.org/licenses/by/3.0/). 원본에서 앞부분 4분58초만 발췌하고 끝을 페이드아웃했어요(편집됨).
+편집 내용: 원본 13:52 중 0:00~4:58 발췌, 4:48~4:58 10초 페이드아웃, Ogg Vorbis 재인코딩. 편집자: 이 봇 운영자.
+원본: 위 Commons 파일 페이지 (원 라이선스: CC BY 3.0).
 
 ## 일부러 뺀 곡
 

@@ -47,6 +47,7 @@ def test_playlist_loads_ten_files_with_titles():
     assert "CC BY" not in "".join(t.display for t in tracks if not t.credit)
     lic = (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
     assert "Hankyung Arte Philharmonic" in cc[1].display and "CC BY 3.0" in cc[1].display
+    assert "편집됨" in cc[1].display and "편집됨" not in cc[0].display
     assert "Laurens Goedhart" in lic and "Hankyung Arte Philharmonic" in lic and "creativecommons.org/licenses/by/3.0" in lic
 
 
@@ -979,3 +980,12 @@ def test_schedule_messages_follow_settings(monkeypatch):
     cyc, act = music.cycle_minutes()
     assert (music.format_minutes(cyc), music.format_minutes(act), music.format_minutes(cyc - act)) == (
         "2시간", "30분", "1시간30분")
+
+
+def test_licenses_marks_mendelssohn_as_edited():
+    lic = (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
+    row = next(l for l in lic.splitlines() if "mendelssohn-violin-concerto" in l and l.startswith("|"))
+    assert "편집됨" in row
+    credit = lic.split("## 크레딧")[1].split("## ")[0]
+    assert "편집됨" in credit and "수정은 하지 않았어요" not in credit.split("Mendelssohn")[1]
+    assert "creativecommons.org/licenses/by/3.0" in credit

@@ -78,7 +78,7 @@ PLAYLIST = (
     Track("mendelssohn-violin-concerto-op64-allegro-hankyung.ogg",
           "바이올린 협주곡 작품 64 1악장", "멘델스존",
           "Hankyung Arte Philharmonic",
-          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
+          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/), 편집됨(발췌·페이드아웃)"),
 )
 
 
