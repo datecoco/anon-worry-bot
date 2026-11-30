@@ -35,7 +35,7 @@ STATUS_LOG_INTERVAL_SECONDS = 300  # 워치독이 살아 있다는 상태 로그
 CLEANUP_PAUSE_SECONDS = 1.5  # 죽은 연결을 정리한 뒤 다시 접속하기 전 잠깐 쉬는 시간
 
 MUSIC_DIR = config.BASE_DIR / "music"
-FIRST_TRACK_FILENAME = "mendelssohn-violin-concerto-op64-andante-hankyung.ogg"  # 서버별 첫 재생 곡
+FIRST_TRACK_FILENAME = "mendelssohn-violin-concerto-op64-allegro-hankyung.ogg"  # 서버별 첫 재생 곡
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,10 @@ PLAYLIST = (
           credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
     Track("mendelssohn-violin-concerto-op64-andante-hankyung.ogg",
           "바이올린 협주곡 마단조 작품 64 중 2악장 Andante", "멘델스존",
+          "Hankyung Arte Philharmonic",
+          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
+    Track("mendelssohn-violin-concerto-op64-allegro-hankyung.ogg",
+          "바이올린 협주곡 작품 64 1악장", "멘델스존",
           "Hankyung Arte Philharmonic",
           credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
 )
