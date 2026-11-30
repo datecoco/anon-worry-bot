@@ -186,7 +186,7 @@ def register_commands(tree: app_commands.CommandTree):
             return f"접속 시간이고 {music.hhmm(change)}(KST)까지야"
         return f"쉬는 시간이고 {music.hhmm(change)}(KST)에 다시 들어올게"
 
-    @tree.command(name="쉬는방음악설정", description="쉬는방에서 잔잔한 고전음악을 틀어요 (관리자 전용)")
+    @tree.command(name="쉬는방음악설정", description="쉬는방에서 고전음악을 틀어요 (관리자 전용)")
     @app_commands.describe(채널="음악을 틀 음성 채널 (비우면 지금 들어와 있는 음성 채널)")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_guild=True)
@@ -204,7 +204,7 @@ def register_commands(tree: app_commands.CommandTree):
         problem = music.missing_environment()
         storage = services().storage
         storage.set_music(interaction.guild_id, target.id, True)
-        text = f"쉬는방 음악을 {target.mention} 에 정했어 🎻 사람이 없어도, 사람만 있어도 잔잔한 고전음악이 나올 거야!"
+        text = f"쉬는방 음악을 {target.mention} 에 정했어 🎻 사람이 없어도, 사람만 있어도 고전음악이 나올 거야!"
         if missing:
             text += "\n근데 그 채널에서 봇 권한이 부족해 😢 이 권한을 켜 줘: " + ", ".join(missing)
             text += "\n(초대 링크에 Connect/Speak 가 없었다면 봇을 다시 초대해야 할 수도 있어)"

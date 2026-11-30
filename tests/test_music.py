@@ -32,23 +32,44 @@ def test_count_members_ignores_self():
     assert music.count_members(ms[:1], self_id=1) == (0, 0)
 
 
-def test_playlist_loads_ten_files_with_titles():
+def test_playlist_loads_twelve_files_with_titles():
     tracks = music.load_playlist(ROOT / "music")
-    assert len(tracks) == 5
+    assert len(tracks) == 12 == len(music.PLAYLIST)
+    lic = (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
     for t in tracks:
         assert t.title and t.composer and t.performer
+        assert t.filename.endswith((".opus", ".ogg"))
         assert (ROOT / "music" / t.filename).stat().st_size > 0
-        assert t.filename in (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
-    # 크레딧이 필요한(CC BY) 곡은 표시에 연주자와 라이선스가 함께 나와야 해요
+        assert t.filename in lic
+    # 옛 곡은 재생목록과 music/ 폴더 어디에도 없어야 해요
+    old = ("satie", "chopin", "ravel-pavane", "debussy")
+    for f in [t.filename for t in music.PLAYLIST] + [p.name for p in (ROOT / "music").iterdir()]:
+        assert not any(o in f for o in old), f
+    # 폴더의 음악 파일은 재생목록과 정확히 일치
+    on_disk = {p.name for p in (ROOT / "music").iterdir() if p.suffix in (".opus", ".ogg")}
+    assert on_disk == {t.filename for t in tracks}
+    # 첫 곡은 멘델스존 1악장, 크레딧(CC BY)은 그 곡만
+    assert tracks[0].filename == music.FIRST_TRACK_FILENAME
+    assert "mendelssohn" in music.FIRST_TRACK_FILENAME and "1악장" in tracks[0].title
     cc = [t for t in tracks if t.credit]
-    assert [t.filename for t in cc] == ["debussy-clair-de-lune-goedhart.ogg",
-                                        "mendelssohn-violin-concerto-op64-allegro-hankyung.ogg"]
-    assert "Laurens Goedhart" in cc[0].display and "CC BY 3.0" in cc[0].display
+    assert cc == [tracks[0]]
+    assert "Hankyung Arte Philharmonic" in cc[0].display and "CC BY 3.0" in cc[0].display
+    assert "편집됨" in cc[0].display
     assert "CC BY" not in "".join(t.display for t in tracks if not t.credit)
-    lic = (ROOT / "music" / "LICENSES.md").read_text(encoding="utf-8")
-    assert "Hankyung Arte Philharmonic" in cc[1].display and "CC BY 3.0" in cc[1].display
-    assert "편집됨" in cc[1].display and "편집됨" not in cc[0].display
-    assert "Laurens Goedhart" in lic and "Hankyung Arte Philharmonic" in lic and "creativecommons.org/licenses/by/3.0" in lic
+    assert "Hankyung Arte Philharmonic" in lic and "creativecommons.org/licenses/by/3.0" in lic
+    assert "일부러 뺀 곡" in lic
+
+
+def test_all_tracks_duration_between_60_and_330_seconds():
+    import shutil
+    import subprocess
+    if not shutil.which("ffprobe"):
+        pytest.skip("ffprobe 없음")
+    for t in music.PLAYLIST:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+             str(ROOT / "music" / t.filename)], capture_output=True, text=True, check=True).stdout
+        assert 60 <= float(out.strip()) <= 330, t.filename
 
 
 def test_playlist_missing_folder_is_empty(tmp_path):
@@ -58,7 +79,7 @@ def test_playlist_missing_folder_is_empty(tmp_path):
 def test_shuffle_covers_all_and_no_immediate_repeat():
     tracks = music.load_playlist(ROOT / "music")
     pl = music.ShufflePlaylist(tracks)
-    first = [pl.next() for _ in range(10)]
+    first = [pl.next() for _ in range(len(tracks))]
     assert set(first) == set(tracks)
     seq = first + [pl.next() for _ in range(200)]
     assert all(a != b for a, b in zip(seq, seq[1:]))

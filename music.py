@@ -1,4 +1,4 @@
-"""쉬는방 잔잔한 고전음악.
+"""쉬는방 고전음악.
 
 로컬 music/ 폴더의 곡만 섞어서 재생해요. (라디오/스트림은 쓰지 않아요)
 - 사람만 있거나 방이 비어 있어도 계속 재생해요.
@@ -67,18 +67,34 @@ class Track:
 
 
 PLAYLIST = (
-    Track("satie-gymnopedie-1-teknopazzo.ogg", "짐노페디 1번", "에릭 사티", "Teknopazzo"),
-    Track("chopin-nocturne-op9-no2-johnston.ogg",
-          "녹턴 작품 9-2 내림마장조", "쇼팽", "Peter Johnston"),
-    Track("ravel-pavane-pracchia78.ogg",
-          "죽은 왕녀를 위한 파반", "라벨", "Pracchia-78"),
-    Track("debussy-clair-de-lune-goedhart.ogg",
-          "달빛 (Clair de lune)", "드뷔시", "Laurens Goedhart",
-          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)"),
     Track("mendelssohn-violin-concerto-op64-allegro-hankyung.ogg",
-          "바이올린 협주곡 작품 64 1악장", "멘델스존",
+          "바이올린 협주곡 마단조 작품 64 1악장", "멘델스존",
           "Hankyung Arte Philharmonic",
-          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/), 편집됨(발췌·페이드아웃)"),
+          credit="녹음 CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/), 편집됨(발췌·페이드인/아웃·음량 보정)"),
+    Track("vivaldi-spring-allegro-modena.opus",
+          "사계 '봄' 1악장 Allegro RV 269", "비발디", "The Modena Chamber Orchestra"),
+    Track("mozart-eine-kleine-nachtmusik-allegro-k525.opus",
+          "아이네 클라이네 나흐트무지크 1악장 K.525", "모차르트", "Musopen 등재 녹음 (European Archive)"),
+    Track("tchaikovsky-pathetique-theme-musopen.opus",
+          "교향곡 6번 '비창' 1악장 제2주제", "차이콥스키", "Musopen"),
+    Track("bach-air-on-the-g-string-usaf-strings.opus",
+          "관현악 모음곡 3번 아리아 (G선상의 아리아) BWV 1068", "바흐",
+          "United States Air Force Band, Air Force Strings"),
+    Track("beethoven-symphony5-allegro-con-brio-musopen.opus",
+          "교향곡 5번 '운명' 1악장", "베토벤", "Skidmore College orchestra (Musopen)"),
+    Track("mozart-symphony40-molto-allegro-musopen.opus",
+          "교향곡 40번 1악장 Molto allegro K.550", "모차르트", "Musopen Symphony"),
+    Track("strauss-blue-danube-european-archive.opus",
+          "아름답고 푸른 도나우", "요한 슈트라우스 2세", "Musopen 등재 녹음 (European Archive)"),
+    Track("brahms-symphony4-allegro-non-troppo-musopen.opus",
+          "교향곡 4번 1악장", "브람스", "Musopen Symphony Orchestra"),
+    Track("dvorak-symphony9-largo-musopen.opus",
+          "교향곡 9번 '신세계로부터' 2악장 Largo", "드보르자크", "Musopen"),
+    Track("grieg-peer-gynt-morning-mood-musopen.opus",
+          "페르 귄트 모음곡 1번 '아침'", "그리그",
+          "Musopen Symphony Orchestra (Czech National Symphony Orchestra)"),
+    Track("smetana-vltava-musopen.opus",
+          "나의 조국 중 '몰다우' (발췌)", "스메타나", "Musopen Symphony Orchestra"),
 )
 
 
