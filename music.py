@@ -36,11 +36,14 @@ FREEZE_FACTOR = 3  # 점검 간격이 기대의 이만큼 이상이면 박스가
 STATUS_LOG_INTERVAL_SECONDS = 300  # 워치독이 살아 있다는 상태 로그 간격 (5분)
 CLEANUP_PAUSE_SECONDS = 1.5  # 죽은 연결을 정리한 뒤 다시 접속하기 전 잠깐 쉬는 시간
 
-# ---- 3시간 주기 입퇴장 스케줄 (한국 시간 고정 UTC+9, 서머타임 없음) ----
+# ---- 주기 입퇴장 스케줄 (한국 시간 고정 UTC+9, 서머타임 없음) ----
 KST = timezone(timedelta(hours=9))
-CYCLE_BLOCK = timedelta(hours=3)   # 하루(00:00 KST)부터 3시간씩
-CYCLE_ACTIVE = timedelta(hours=2)  # 블록 앞 2시간은 접속, 마지막 1시간은 퇴장
+DEFAULT_CYCLE_MINUTES = 180   # 블록 길이: 하루(00:00 KST)부터 3시간씩
+DEFAULT_ACTIVE_MINUTES = 175  # 블록 앞 2시간55분은 접속, 마지막 5분은 퇴장
 CYCLE_ENV = "ANON_BOT_MUSIC_CYCLE"  # off 이면 스케줄 없이 항상 접속
+CYCLE_MINUTES_ENV = "ANON_BOT_MUSIC_CYCLE_MINUTES"
+ACTIVE_MINUTES_ENV = "ANON_BOT_MUSIC_ACTIVE_MINUTES"
+_warned_invalid = set()  # 같은 잘못된 값은 경고를 한 번만
 BOUNDARY_MAX_SLEEP_SECONDS = 30  # 경계 타이머가 한 번에 자는 최대 시간 (시계 점프/동결 대비)
 
 MUSIC_DIR = config.BASE_DIR / "music"
@@ -96,25 +99,60 @@ def _to_kst(now: datetime) -> datetime:
     return now.replace(tzinfo=KST) if now.tzinfo is None else now.astimezone(KST)
 
 
-def voice_window(now: datetime) -> tuple:
-    """(접속 중인지, 다음 전환 시각(KST)). 순수 함수예요.
+def cycle_minutes() -> tuple:
+    """(블록 분, 접속 분). 환경변수를 호출 시점에 읽어요.
 
-    한국 시간 00:00 부터 3시간 블록: 앞 2시간 접속, 마지막 1시간 퇴장.
-    (접속 00-02, 03-05, 06-08, 09-11, 12-14, 15-17, 18-20, 21-23 / 경계 시각 자체는 새 구간에 속해요)
+    잘못된 값(숫자 아님, 0 이하, 접속>=블록, 블록이 1440 의 약수가 아님)이면
+    둘 다 기본값(180/175)으로 되돌리고 WARNING 을 같은 값에 대해 한 번만 남겨요.
     """
+    raw_c = os.environ.get(CYCLE_MINUTES_ENV, "").strip()
+    raw_a = os.environ.get(ACTIVE_MINUTES_ENV, "").strip()
+    if not raw_c and not raw_a:
+        return DEFAULT_CYCLE_MINUTES, DEFAULT_ACTIVE_MINUTES
+    try:
+        c = int(raw_c) if raw_c else DEFAULT_CYCLE_MINUTES
+        a = int(raw_a) if raw_a else DEFAULT_ACTIVE_MINUTES
+        if c <= 0 or a <= 0 or a >= c or 1440 % c != 0:
+            raise ValueError
+    except ValueError:
+        key = (raw_c, raw_a)
+        if key not in _warned_invalid:
+            _warned_invalid.add(key)
+            log.warning("%s/%s 값이 잘못돼서 기본값(%d분/%d분)을 써요 "
+                        "(블록은 1440 의 약수, 0 < 접속 < 블록 이어야 해요)",
+                        CYCLE_MINUTES_ENV, ACTIVE_MINUTES_ENV,
+                        DEFAULT_CYCLE_MINUTES, DEFAULT_ACTIVE_MINUTES)
+        return DEFAULT_CYCLE_MINUTES, DEFAULT_ACTIVE_MINUTES
+    return c, a
+
+
+def format_minutes(m: int) -> str:
+    """분을 '2시간55분' / '5분' / '3시간' 처럼 보여줘요."""
+    h, r = divmod(int(m), 60)
+    return (f"{h}시간" if h else "") + (f"{r}분" if r or not h else "")
+
+
+def voice_window(now: datetime) -> tuple:
+    """(접속 중인지, 다음 전환 시각(KST)). 순수 함수예요 (설정은 환경변수에서 읽어요).
+
+    한국 시간 00:00 부터 블록(기본 3시간): 앞 175분 접속, 마지막 5분 퇴장.
+    (예: 접속 00:00-02:55, 퇴장 02:55-03:00, 접속 03:00-05:55 … / 경계 시각 자체는 새 구간에 속해요)
+    """
+    cyc, act = cycle_minutes()
     k = _to_kst(now)
     midnight = k.replace(hour=0, minute=0, second=0, microsecond=0)
-    offset = (k - midnight) % CYCLE_BLOCK
+    offset = (k - midnight) % timedelta(minutes=cyc)
     block_start = k - offset
-    if offset < CYCLE_ACTIVE:
-        return True, block_start + CYCLE_ACTIVE
-    return False, block_start + CYCLE_BLOCK
+    if offset < timedelta(minutes=act):
+        return True, block_start + timedelta(minutes=act)
+    return False, block_start + timedelta(minutes=cyc)
 
 
 def next_join_time(now: datetime) -> datetime:
     """지금 이후 처음으로 접속이 시작되는 시각(KST). 접속 중이면 다음 블록의 시작이에요."""
+    cyc, act = cycle_minutes()
     active, change = voice_window(now)
-    return change + (CYCLE_BLOCK - CYCLE_ACTIVE) if active else change
+    return change + timedelta(minutes=cyc - act) if active else change
 
 
 def cycle_enabled() -> bool:
@@ -319,9 +357,14 @@ class MusicController:
     def _window_active(self) -> bool:
         """접속 시간인지 알려주고, 퇴장→접속(또는 처음 확인)이면 재생목록을 새로 만들어요."""
         active, change = self.schedule()
-        if active != self._window_state:
+        # 접속 블록마다 키가 달라서, 점검 사이에 퇴장 구간을 통째로 건너뛰어도 새 접속으로 봐요
+        key = (active, change)
+        if key != self._window_state:
             first = self._window_state is None
-            self._window_state = active
+            changed = first or self._window_state[0] != active or active
+            self._window_state = key
+            if not changed:
+                return active
             if active:
                 self._lists.clear()  # 접속 시작마다 첫 곡이 다시 멘델스존 1악장
                 if cycle_enabled():

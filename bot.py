@@ -174,8 +174,17 @@ def register_commands(tree: app_commands.CommandTree):
     def _schedule_line() -> str:
         if not music.cycle_enabled():
             return "🕒 지금은 스케줄 없이 항상 들어와 있어."
-        return ("🕒 한국 시간 3시간 주기로 앞 2시간은 들어와서 틀고, 마지막 1시간은 쉬어 "
-                "(00~02, 03~05, 06~08 … 시에 접속 / 02~03, 05~06 … 시에 퇴장)")
+        cyc, act = music.cycle_minutes()
+        rest = cyc - act
+        return (f"🕒 한국 시간 {music.format_minutes(cyc)} 주기로 앞 {music.format_minutes(act)}은 들어와서 틀고, "
+                f"마지막 {music.format_minutes(rest)}은 쉬어 (00:00부터 {music.format_minutes(cyc)} 블록)\n"
+                f"지금은 {_schedule_now()}")
+
+    def _schedule_now() -> str:
+        active, change = music.voice_window(music.now_kst())
+        if active:
+            return f"접속 시간이고 {music.hhmm(change)}(KST)까지야"
+        return f"쉬는 시간이고 {music.hhmm(change)}(KST)에 다시 들어올게"
 
     @tree.command(name="쉬는방음악설정", description="쉬는방에서 잔잔한 고전음악을 틀어요 (관리자 전용)")
     @app_commands.describe(채널="음악을 틀 음성 채널 (비우면 지금 들어와 있는 음성 채널)")
@@ -228,7 +237,7 @@ def register_commands(tree: app_commands.CommandTree):
         _, change = interaction.client.music.schedule()
         until = f" ({music.hhmm(change)} KST 까지)" if change else ""
         if kind == "resting":
-            text = f"지금은 쉬는 시간이야 😴 {music.hhmm(music.next_join_time(music.now_kst()))}(KST)에 다시 들어올게"
+            text = f"지금은 잠깐 쉬는 시간이야 😴 {music.hhmm(music.next_join_time(music.now_kst()))}(KST)에 다시 들어올게"
         elif kind == "playing" and track:
             text = f"🎻 지금 나오는 곡: **{track.display}**{until}"
         elif kind == "playing":

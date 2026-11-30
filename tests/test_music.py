@@ -499,48 +499,102 @@ def test_next_track_starts_after_track_ends(tmp_path, monkeypatch):
 from datetime import datetime, timedelta, timezone
 
 _KST = music.KST
-ACTIVE_HOURS = {0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 21, 22}
+def _clear_cycle_env(monkeypatch):
+    monkeypatch.delenv("ANON_BOT_MUSIC_CYCLE_MINUTES", raising=False)
+    monkeypatch.delenv("ANON_BOT_MUSIC_ACTIVE_MINUTES", raising=False)
 
 
 def _kst(h, m=0, s=0, day=1):
     return datetime(2026, 1, day, h, m, s, tzinfo=_KST)
 
 
-@pytest.mark.parametrize("hour", range(24))
-def test_voice_window_every_hour_boundaries(hour):
-    expected = hour % 3 != 2
-    assert music.voice_window(_kst(hour))[0] is expected
-    assert music.voice_window(_kst(hour, 59, 59))[0] is expected
-    # 경계 직전은 이전 시간의 상태
-    prev = (hour - 1) % 24
-    before = _kst(hour) - timedelta(seconds=1)
-    assert music.voice_window(before)[0] is (prev % 3 != 2)
-
-
-def test_voice_window_next_change():
+@pytest.mark.parametrize("block", range(8))
+def test_voice_window_default_block_boundaries(block):
+    h = block * 3
     w = music.voice_window
-    assert w(_kst(0)) == (True, _kst(2))
-    assert w(_kst(1, 59, 59)) == (True, _kst(2))
-    assert w(_kst(2)) == (False, _kst(3))
+    assert w(_kst(h)) == (True, _kst(h + 2, 55))
+    assert w(_kst(h + 2, 54, 59)) == (True, _kst(h + 2, 55))
+    end = _kst(h + 3) if h + 3 < 24 else _kst(0, day=2)
+    assert w(_kst(h + 2, 55)) == (False, end)
+    assert w(_kst(h + 2, 59, 59)) == (False, end)
+
+
+def test_voice_window_named_boundaries():
+    w = music.voice_window
+    assert w(_kst(0)) == (True, _kst(2, 55))
+    assert w(_kst(2, 54, 59)) == (True, _kst(2, 55))
+    assert w(_kst(2, 55)) == (False, _kst(3))
     assert w(_kst(2, 59, 59)) == (False, _kst(3))
-    assert w(_kst(3)) == (True, _kst(5))
+    assert w(_kst(3)) == (True, _kst(5, 55))
+    assert w(_kst(23, 54, 59)) == (True, _kst(23, 55))
+    assert w(_kst(23, 55)) == (False, _kst(0, day=2))
     assert w(_kst(23, 59, 59)) == (False, _kst(0, day=2))
-    assert w(_kst(21, 30)) == (True, _kst(23))
-    assert w(_kst(23)) == (False, _kst(0, day=2))
+    assert w(_kst(0, day=2)) == (True, _kst(2, 55, day=2))
 
 
 def test_voice_window_accepts_utc_and_naive():
     utc = timezone.utc
-    # 2026-01-01 17:00 UTC == 02:00 KST (1/2) → 퇴장
-    assert music.voice_window(datetime(2026, 1, 1, 17, 0, tzinfo=utc)) == (False, _kst(3, day=2))
-    # 14:59:59 UTC == 23:59:59 KST
-    assert music.voice_window(datetime(2026, 1, 1, 14, 59, 59, tzinfo=utc)) == (False, _kst(0, day=2))
+    # 2026-01-01 17:55 UTC == 02:55 KST (1/2) → 퇴장
+    assert music.voice_window(datetime(2026, 1, 1, 17, 55, tzinfo=utc)) == (False, _kst(3, day=2))
+    assert music.voice_window(datetime(2026, 1, 1, 17, 54, 59, tzinfo=utc))[0] is True
+    # 14:55 UTC == 23:55 KST → 퇴장, 14:59:59 UTC 도 퇴장
+    assert music.voice_window(datetime(2026, 1, 1, 14, 55, tzinfo=utc)) == (False, _kst(0, day=2))
+    assert music.voice_window(datetime(2026, 1, 1, 14, 54, 59, tzinfo=utc))[0] is True
     # 15:00 UTC == 00:00 KST 다음 날 → 접속
     active, change = music.voice_window(datetime(2026, 1, 1, 15, 0, tzinfo=utc))
-    assert active and change == _kst(2, day=2)
+    assert active and change == _kst(2, 55, day=2)
     assert change.utcoffset() == timedelta(hours=9)
     # 시간대 없는 값은 KST 로 봐요
-    assert music.voice_window(datetime(2026, 1, 1, 2, 30))[0] is False
+    assert music.voice_window(datetime(2026, 1, 1, 2, 57))[0] is False
+    assert music.voice_window(datetime(2026, 1, 1, 2, 30))[0] is True
+
+
+def test_voice_window_env_120_30(monkeypatch):
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE_MINUTES", "120")
+    monkeypatch.setenv("ANON_BOT_MUSIC_ACTIVE_MINUTES", "30")
+    w = music.voice_window
+    assert music.cycle_minutes() == (120, 30)
+    assert w(_kst(0)) == (True, _kst(0, 30))
+    assert w(_kst(0, 29, 59)) == (True, _kst(0, 30))
+    assert w(_kst(0, 30)) == (False, _kst(2))
+    assert w(_kst(1, 59, 59)) == (False, _kst(2))
+    assert w(_kst(2)) == (True, _kst(2, 30))
+    assert w(_kst(23, 30)) == (False, _kst(0, day=2))
+    assert music.next_join_time(_kst(0, 10)) == _kst(2)
+
+
+@pytest.mark.parametrize("cyc,act", [
+    ("abc", "30"), ("120", "x"), ("0", "30"), ("-60", "30"), ("120", "0"), ("120", "-5"),
+    ("120", "120"), ("120", "130"), ("700", "30"), ("7", "3"), ("1.5", "1"), ("2880", "30"),
+])
+def test_invalid_env_falls_back_to_default_and_warns_once(monkeypatch, caplog, cyc, act):
+    music._warned_invalid.clear()
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE_MINUTES", cyc)
+    monkeypatch.setenv("ANON_BOT_MUSIC_ACTIVE_MINUTES", act)
+    with caplog.at_level("WARNING", logger="anonworry.music"):
+        for _ in range(3):
+            assert music.cycle_minutes() == (180, 175)
+            assert music.voice_window(_kst(2, 55))[0] is False
+    warns = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warns) == 1
+
+
+def test_partial_env_uses_default_for_other(monkeypatch):
+    _clear_cycle_env(monkeypatch)
+    monkeypatch.setenv("ANON_BOT_MUSIC_ACTIVE_MINUTES", "60")
+    assert music.cycle_minutes() == (180, 60)
+    _clear_cycle_env(monkeypatch)
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE_MINUTES", "240")
+    assert music.cycle_minutes() == (240, 175)
+    _clear_cycle_env(monkeypatch)
+    assert music.cycle_minutes() == (180, 175)
+
+
+def test_format_minutes():
+    assert music.format_minutes(175) == "2시간55분"
+    assert music.format_minutes(5) == "5분"
+    assert music.format_minutes(180) == "3시간"
+    assert music.format_minutes(30) == "30분"
 
 
 def test_voice_window_ignores_server_timezone(monkeypatch):
@@ -548,7 +602,7 @@ def test_voice_window_ignores_server_timezone(monkeypatch):
     monkeypatch.setenv("TZ", "America/Los_Angeles")
     _t.tzset()
     try:
-        assert music.voice_window(datetime(2026, 7, 1, 2, 0, tzinfo=_KST))[0] is False
+        assert music.voice_window(datetime(2026, 7, 1, 2, 56, tzinfo=_KST))[0] is False
     finally:
         monkeypatch.undo()
         _t.tzset()
@@ -556,8 +610,9 @@ def test_voice_window_ignores_server_timezone(monkeypatch):
 
 def test_next_join_time():
     assert music.next_join_time(_kst(1)) == _kst(3)       # 접속 중 → 다음 블록 시작
-    assert music.next_join_time(_kst(2, 30)) == _kst(3)
-    assert music.next_join_time(_kst(23, 30)) == _kst(0, day=2)
+    assert music.next_join_time(_kst(2, 54, 59)) == _kst(3)
+    assert music.next_join_time(_kst(2, 56)) == _kst(3)
+    assert music.next_join_time(_kst(23, 56)) == _kst(0, day=2)
     assert music.next_join_time(_kst(21)) == _kst(0, day=2)
 
 
@@ -607,7 +662,7 @@ class _LiveVC(_DeadVC):
 
 def test_rest_window_join_loop_does_not_connect(monkeypatch):
     import asyncio
-    _cycle_on(monkeypatch, _kst(2, 30))
+    _cycle_on(monkeypatch, _kst(2, 57))
 
     async def run():
         ctl, guild, ch = _guild_with(None)
@@ -623,7 +678,7 @@ def test_rest_window_join_loop_does_not_connect(monkeypatch):
 
 def test_rest_window_evaluate_does_not_join_and_disconnects(monkeypatch):
     import asyncio
-    _cycle_on(monkeypatch, _kst(5, 10))
+    _cycle_on(monkeypatch, _kst(5, 58))
 
     async def run():
         ctl, guild, _ = _guild_with(None)
@@ -641,7 +696,7 @@ def test_rest_window_evaluate_does_not_join_and_disconnects(monkeypatch):
 
 def test_rest_window_watchdog_and_voice_event_do_not_reconnect(monkeypatch):
     import asyncio
-    _cycle_on(monkeypatch, _kst(23, 5))
+    _cycle_on(monkeypatch, _kst(23, 57))
 
     async def run():
         ctl, guild, ch = _guild_with(_DeadVC())
@@ -664,14 +719,14 @@ def test_rest_window_watchdog_and_voice_event_do_not_reconnect(monkeypatch):
 
 def test_join_loop_disconnects_if_window_closes_during_connect(monkeypatch):
     import asyncio
-    clock = _cycle_on(monkeypatch, _kst(1, 59, 59))
+    clock = _cycle_on(monkeypatch, _kst(2, 54, 59))
 
     async def run():
         ctl, guild, ch = _guild_with(None)
         new_vc = _LiveVC()
 
         async def connect(timeout, reconnect):
-            clock.t = _kst(2)
+            clock.t = _kst(2, 55)
             guild.voice_client = new_vc
             return new_vc
 
@@ -685,7 +740,7 @@ def test_join_loop_disconnects_if_window_closes_during_connect(monkeypatch):
 
 def test_boundary_timer_disconnects_on_time_and_rejoins(monkeypatch):
     import asyncio
-    clock = _cycle_on(monkeypatch, _kst(1, 59, 59))
+    clock = _cycle_on(monkeypatch, _kst(2, 54, 59))
     monkeypatch.setattr(music, "BOUNDARY_MAX_SLEEP_SECONDS", 0.05)
 
     async def run():
@@ -697,10 +752,13 @@ def test_boundary_timer_disconnects_on_time_and_rejoins(monkeypatch):
         task = asyncio.ensure_future(ctl._boundary_loop())
         await asyncio.sleep(0.2)
         assert vc.disconnects == []          # 아직 접속 시간
-        clock.t = _kst(2)                    # 정시 경계
+        clock.t = _kst(2, 55)                # 정시 경계
         await asyncio.sleep(0.2)
         assert vc.disconnects == [True]
         guild.voice_client = None
+        clock.t = _kst(2, 59, 59)
+        await asyncio.sleep(0.2)
+        assert joins == []                   # 퇴장 끝 1초 전까지는 접속 안 해요
         clock.t = _kst(3)
         await asyncio.sleep(0.2)
         assert joins == [0]                  # 접속 시작에 다시 접속 예약
@@ -744,11 +802,11 @@ def test_playlist_resets_to_first_track_when_window_opens(monkeypatch):
         assert first_tracks_new(ctl, guild) == music.FIRST_TRACK_FILENAME
         ctl._lists[guild.id].next()  # 한두 곡 더 진행
         # 접속 창 도중에는 리셋하지 않아요
-        clock.t = _kst(1)
+        clock.t = _kst(2, 54, 59)
         assert ctl._window_active()
         assert ctl._lists[guild.id]._started
         # 퇴장 → 접속 전환 시 리셋
-        clock.t = _kst(2, 10)
+        clock.t = _kst(2, 57)
         assert not ctl._window_active()
         clock.t = _kst(3)
         assert ctl._window_active()
@@ -779,7 +837,7 @@ def test_playlist_actually_reset_via_play_next(monkeypatch):
     ctl._window_active()
     ctl._play_next(guild, VC())
     ctl._play_next(guild, VC())
-    clock.t = _kst(2)
+    clock.t = _kst(2, 55)
     ctl._window_active()
     clock.t = _kst(3)
     ctl._window_active()
@@ -793,7 +851,7 @@ def test_cycle_off_always_joins_and_never_rests(monkeypatch):
     monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE", "off")
     monkeypatch.setattr(music, "missing_environment", lambda *_: None)
     monkeypatch.setattr(music, "missing_permissions", lambda ch: [])
-    monkeypatch.setattr(music, "now_kst", _Clock(_kst(2, 30)))  # 스케줄이라면 퇴장 시간
+    monkeypatch.setattr(music, "now_kst", _Clock(_kst(2, 57)))  # 스케줄이라면 퇴장 시간
 
     async def run():
         ctl, guild, ch = _guild_with(None)
@@ -843,3 +901,81 @@ def test_boundary_loop_logs_and_survives_errors(monkeypatch):
         task.cancel()
 
     asyncio.run(run())
+
+
+def test_rest_five_minutes_never_joins_or_reconnects(monkeypatch):
+    import asyncio
+    clock = _cycle_on(monkeypatch, _kst(2, 55))
+
+    async def run():
+        ctl, guild, ch = _guild_with(None)
+        ctl._schedule_join = lambda g, d: pytest.fail("퇴장 중 접속 예약 금지")
+        ctl._play_next = lambda g, v: pytest.fail("퇴장 중 재생 금지")
+
+        async def connect(timeout, reconnect):
+            pytest.fail("퇴장 중 접속 금지")
+
+        ch.connect = connect
+        for t in (_kst(2, 55), _kst(2, 55, 1), _kst(2, 57), _kst(2, 59, 59)):
+            clock.t = t
+            await ctl.evaluate(guild)
+            assert await ctl.watchdog_check(guild) == "rest"
+            await ctl._join_loop(guild, 0)
+            assert ctl.status(guild) == ("resting", None)
+
+    asyncio.run(run())
+
+
+def test_rest_end_rejoins_with_mendelssohn_first(monkeypatch):
+    import asyncio
+    clock = _cycle_on(monkeypatch, _kst(2, 59, 59))
+
+    async def run():
+        ctl, guild, _ = _guild_with(None)
+        ctl.music_dir = ROOT / "music"
+        ctl._lists[guild.id] = music.ShufflePlaylist(music.load_playlist(ctl.music_dir))
+        ctl._lists[guild.id].next()
+        ctl._lists[guild.id].next()
+        assert not ctl._window_active()
+        joins = []
+        ctl._schedule_join = lambda g, d: joins.append(d)
+        await ctl.evaluate(guild)
+        assert joins == []
+        clock.t = _kst(3)
+        await ctl.evaluate(guild)
+        assert joins == [0]
+        assert ctl._lists == {}
+        pl = music.ShufflePlaylist(music.load_playlist(ctl.music_dir))
+        assert pl.next().filename == music.FIRST_TRACK_FILENAME
+
+    asyncio.run(run())
+
+
+def test_rejoin_delay_across_boundary(monkeypatch):
+    """퇴장 직전에 잡힌 12초 재입장 대기가 퇴장 창을 넘기면 퇴장 중엔 접속하지 않아요."""
+    import asyncio
+    clock = _cycle_on(monkeypatch, _kst(2, 54, 55))
+    monkeypatch.setattr(music, "REJOIN_DELAY_SECONDS", 0.05)
+
+    async def run():
+        ctl, guild, ch = _guild_with(None)
+
+        async def connect(timeout, reconnect):
+            pytest.fail("퇴장 중 접속 금지")
+
+        ch.connect = connect
+        task = asyncio.ensure_future(ctl._join_loop(guild, 0.05))
+        clock.t = _kst(2, 55, 7)  # 대기 사이에 퇴장 시작
+        await task
+
+    asyncio.run(run())
+
+
+def test_schedule_messages_follow_settings(monkeypatch):
+    music._warned_invalid.clear()
+    assert music.format_minutes(180 - 175) == "5분"
+    monkeypatch.setenv("ANON_BOT_MUSIC_CYCLE_MINUTES", "120")
+    monkeypatch.setenv("ANON_BOT_MUSIC_ACTIVE_MINUTES", "30")
+    cyc, act = music.cycle_minutes()
+    assert (music.format_minutes(cyc), music.format_minutes(act), music.format_minutes(cyc - act)) == (
+        "2시간", "30분", "1시간30분")
