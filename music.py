@@ -56,7 +56,6 @@ class Track:
 
 PLAYLIST = (
     Track("satie-gymnopedie-1-teknopazzo.ogg", "짐노페디 1번", "에릭 사티", "Teknopazzo"),
-    Track("satie-gymnopedie-3-teknopazzo.ogg", "짐노페디 3번", "에릭 사티", "Teknopazzo"),
     Track("chopin-nocturne-op9-no2-johnston.ogg",
           "녹턴 작품 9-2 내림마장조", "쇼팽", "Peter Johnston"),
     Track("ravel-pavane-pracchia78.ogg",
