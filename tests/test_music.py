@@ -34,7 +34,7 @@ def test_count_members_ignores_self():
 
 def test_playlist_loads_ten_files_with_titles():
     tracks = music.load_playlist(ROOT / "music")
-    assert len(tracks) == 7
+    assert len(tracks) == 6
     for t in tracks:
         assert t.title and t.composer and t.performer
         assert (ROOT / "music" / t.filename).stat().st_size > 0
@@ -42,7 +42,6 @@ def test_playlist_loads_ten_files_with_titles():
     # 크레딧이 필요한(CC BY) 곡은 표시에 연주자와 라이선스가 함께 나와야 해요
     cc = [t for t in tracks if t.credit]
     assert [t.filename for t in cc] == ["debussy-clair-de-lune-goedhart.ogg",
-                                        "mendelssohn-violin-concerto-op64-andante-hankyung.ogg",
                                         "mendelssohn-violin-concerto-op64-allegro-hankyung.ogg"]
     assert "Laurens Goedhart" in cc[0].display and "CC BY 3.0" in cc[0].display
     assert "CC BY" not in "".join(t.display for t in tracks if not t.credit)
